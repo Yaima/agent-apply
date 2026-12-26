@@ -82,9 +82,15 @@ async def _needs_answer(f):
     if f.kind != "file" and not await f.handle.is_visible(): return False
     return not await f.handle.input_value()
 
-async def fill_fields(page, fields, profile, job, upload=True):
+async def fill_fields(page, fields, profile, job, upload=True, answers=None):
     """Returns (filled, unmapped, lowest LLM confidence). unmapped = fields left for a person.
-    upload=False attaches no files: sites can receive a file as soon as it is chosen."""
+    upload=False attaches no files: sites can receive a file as soon as it is chosen.
+    answers: a list to add an entry to for each question, for the review sheet."""
+    answers = [] if answers is None else answers
+    secret = common.get(profile, "candidate.portfolio_password")
+    def record(f, answer, source, quotes=()):
+        if secret: answer = answer.replace(str(secret), "(your portfolio password)")
+        answers.append({"question": f.ask, "answer": answer, "source": source, "quotes": list(quotes)})
     filled, unmapped, min_conf, seen = [], [], 1.0, set()
     for f in fields:
         if f.kind != "file" and not f.ask:
@@ -110,7 +116,8 @@ async def fill_fields(page, fields, profile, job, upload=True):
                 unmapped.append((f.ask, "needs human: required file — check that candidate.resume_path / cover_letter_path points to an existing file"))
             continue
         if f.kind == "file" and value and not upload:
-            filled.append((f.ask, f"not attached in this run: {os.path.basename(str(value))}")); continue
+            filled.append((f.ask, f"not attached in this run: {os.path.basename(str(value))}"))
+            record(f, f"{os.path.basename(str(value))} (not attached in this run)", "file"); continue
         if source == "consent-missing":
             if f.required or "demographic" in f.ask.lower():   # needed once a demographic question is answered
                 unmapped.append((f.ask, "needs human: consent or a binding agreement"))
@@ -123,37 +130,41 @@ async def fill_fields(page, fields, profile, job, upload=True):
                 except Exception:
                     pass                    # no decline option: left for the person below
             if chosen:
-                filled.append((f.ask, f"decline:{chosen[:40]}")); continue
+                filled.append((f.ask, f"decline:{chosen[:40]}")); record(f, chosen, "decline"); continue
             if f.required:
                 unmapped.append((f.ask, "needs human: demographic/legal field with no decline option or profile value"))
             continue
         if f.kind == "checkbox" and value is None:
             continue  # option-style checkboxes (e.g. 'how did you hear') are never individually required
+        quotes = ()
         if value is None and source is None and f.required:
             if f.multi:
                 unmapped.append((f.ask, "needs human: choose all that apply")); continue
             r = llm.answer_question(f.ask, f.kind, f.options, profile, job)
             if r.get("answer") and r.get("confidence", 0) >= profile["policy"]["min_confidence"]:
-                value, source, min_conf = r["answer"], "llm", min(min_conf, r["confidence"])
+                value, source, min_conf, quotes = r["answer"], "llm", min(min_conf, r["confidence"]), r.get("quotes", ())
             else:
                 unmapped.append((f.ask, r.get("reason", "no mapping")))
                 continue
         if value is None:
-            continue
+            record(f, "", "blank"); continue
         try:
             try:
-                await with_retry(lambda: common.fill_field(f, value, source))
+                entered = await with_retry(lambda: common.fill_field(f, value, source))
             except common.NoOptionMatch:
                 # the candidate wrote a sentence and the form wants a choice: ask which option it means
                 if source != "custom" or not f.options or f.multi: raise
                 r = llm.answer_question(f.ask, f.kind, f.options, profile, job)
                 if not r.get("answer") or r.get("confidence", 0) < profile["policy"]["min_confidence"]: raise
-                value, source, min_conf = r["answer"], "llm", min(min_conf, r["confidence"])
-                await with_retry(lambda: common.fill_field(f, value, source))
+                value, source, min_conf, quotes = r["answer"], "llm", min(min_conf, r["confidence"]), r.get("quotes", ())
+                entered = await with_retry(lambda: common.fill_field(f, value, source))
             filled.append((f.ask, source))
+            record(f, entered, "file" if f.kind == "file" else source, quotes)
         except Exception as e:
             if f.required:
                 unmapped.append((f.ask, f"fill-error: {str(e)[:200]}"))
+            else: record(f, "", "blank")
+    answers += [{"question": q, "answer": why, "source": "you"} for q, why in unmapped]
     return filled, unmapped, min_conf
 
 # Confirmation must be new: wording that was already on the page before the click only counts
@@ -176,9 +187,10 @@ def _is_form(fields):
     return any(f.kind == "file" or "email" in f.label.lower() for f in fields)
 
 async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_for_human=None, review_pause=None, allow_flagged=False, confirm_timeout=20000,
-              get_form=None, form_timeout=8000):
+              get_form=None, form_timeout=8000, answers=None):
     """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped).
-    get_form(urls, html) reads a Greenhouse posting's published questions and location; without it, labels decide."""
+    get_form(urls, html) reads a Greenhouse posting's published questions and location; without it, labels decide.
+    answers: a list that receives an entry for each question, for the review sheet."""
     if not await goto_application(page, url, ats, job):
         await page.screenshot(path=screenshot_path, full_page=True)
         return {"status": "exception", "reason": "different-page",
@@ -221,9 +233,11 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
             fields, missing = greenhouse.attach(fields, questions, common.checkbox_group)
             done = {f.key for f in fields}
             questions = [q for q in questions if q.name not in done]
-        done = await fill_fields(page, fields, profile, job, upload)
+        done = await fill_fields(page, fields, profile, job, upload, answers)
         filled += done[0]; unmapped += done[1]; min_conf = min(min_conf, done[2])
         fields = await common.discover(page)
+    if answers is not None:
+        answers += [{"question": q, "answer": "required, but not found on the page", "source": "you"} for q in missing]
     info = {"form_definition": has_definition, "not_found_on_page": missing}
     await page.screenshot(path=screenshot_path, full_page=True)
     if unmapped and (not live or review_pause is None or (ats in INVISIBLE_CAPTCHA_ATS and not allow_flagged)):

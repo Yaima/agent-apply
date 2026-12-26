@@ -47,7 +47,7 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         wait = self.page.wait_for_timeout
         self.page.wait_for_timeout = lambda ms: wait(min(ms, 50))
 
-    async def fill(self, extra="", *, live=False, review=None, on_submit=DONE, after="", profile=None, ats="greenhouse", pause=None, questions=None, location="Austin, TX"):
+    async def fill(self, extra="", *, live=False, review=None, on_submit=DONE, after="", profile=None, ats="greenhouse", pause=None, questions=None, location="Austin, TX", answers=None):
         prof = copy.deepcopy(self.profile)
         for path, v in (profile or {}).items():
             section, key = path.split("."); prof[section][key] = v
@@ -66,7 +66,7 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         return await flow.run(self.page, "https://jobs.test/1", ats, prof, {"company": "T", "role": "R", "location": location},
                               os.path.join(self.dir.name, "s.png"), live=live, confirm_timeout=1500,
                               review_pause=reviewer if live else None, pause_for_human=pause,
-                              get_form=get_form if questions else None)
+                              get_form=get_form if questions else None, answers=answers)
 
     async def value(self, css="#q"):
         return await self.page.locator(css).input_value()
@@ -214,6 +214,21 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["status"], "dry-run-ok")
         self.assertEqual(await self.page.evaluate("r.files.length"), 0)
         self.assertIn("not attached in this run: resume.pdf", [how for _, how in r["filled"]])
+
+    # --- the review sheet ---
+    async def test_every_answer_is_recorded_with_its_source(self):
+        extra = ("<div><label for=w>Portfolio + Password</label><input id=w></div><div><label for=n>Nickname</label><input id=n></div>"
+                 "<div><label for=t>Team size? *</label><input id=t></div>" + select("Best color? *", "Red", "Blue"))
+        said = {"Team size? *": {"answer": "8", "quotes": ["led 8 people"], "confidence": 1}}
+        answers = []
+        with mock.patch.object(flow.llm, "answer_question", lambda q, *a: said.get(q, {"answer": None, "reason": "not known"})):
+            await self.fill(extra, profile={"candidate.portfolio_password": "hunter2"}, answers=answers)
+        got = {a["question"].rstrip(" *"): (a["answer"], a["source"]) for a in answers}
+        self.assertEqual(got, {
+            "Email": ("sam@example.com", "profile"), "Resume": ("resume.pdf (not attached in this run)", "file"),
+            "Portfolio + Password": ("https://sam.example (password: (your portfolio password))", "profile"),
+            "Nickname": ("", "blank"), "Team size?": ("8", "llm"), "Best color?": ("not known", "you")})
+        self.assertEqual([a["quotes"] for a in answers if a["source"] == "llm"], [["led 8 people"]])
 
     # --- left for the person ---
     async def test_single_choice_race_with_two_stored_values_is_left_blank(self):

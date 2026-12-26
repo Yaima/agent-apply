@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx, yaml
 from playwright.async_api import async_playwright
 from agent.ats import classify, AUTOMATABLE, RECAPTCHA_V3, rewrite
-from agent import ashby, greenhouse, llm
+from agent import ashby, greenhouse, llm, review as sheet
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
@@ -123,7 +123,7 @@ async def main():
         wants = [c.strip().lower() for c in args.company.split(",")]
         rows = [r for r in rows if any(w in str(r[1]).lower() for w in wants)]
     limit = args.limit or profile["policy"]["max_per_run"]
-    opened = 0
+    opened, reviewed = 0, []
     ua = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
     if args.mark:                        # manual status set on selected rows, no browser
         if not (args.rows or args.company):
@@ -214,6 +214,8 @@ async def main():
                     # else: v3 (Ashby) without --assist → fall through to automated fill-for-reference (never submits)
                 page = await ctx.new_page(); opened += 1
                 shot = f"logs/row{r}_{company.replace(' ','_')}.png"
+                sheet_path = Path(shot.replace(".png", "_review.html"))
+                form = {"company": str(company), "role": str(role), "url": str(role_url), "status": "waiting for your review", "answers": []}
                 async def pause(pg):
                     print(f"  >> CAPTCHA on {company}: click the checkbox in the browser window, then press Enter here.")
                     await asyncio.get_event_loop().run_in_executor(None, input)
@@ -222,8 +224,14 @@ async def main():
                     if todo:
                         print("     Needs you before submitting:")
                         for label in todo: print(f"       - {label[:100]}")
+                    sheet_path.write_text(sheet.page([form]), encoding="utf-8")
+                    print(f"     Every answer and its source: {sheet_path} (open in the next tab)")
+                    tab = await ctx.new_page()
+                    await tab.goto(sheet_path.resolve().as_uri())
+                    await pg.bring_to_front()
                     ans = await asyncio.get_event_loop().run_in_executor(
                         None, lambda: input("     [Enter]=submit   [s]=skip this one: "))
+                    await tab.close()
                     return "skip" if ans.strip().lower() in ("s", "skip", "n") else "submit"
                 try:
                     res = await flow.run(page, str(resp.url), ats, profile,
@@ -231,11 +239,11 @@ async def main():
                                          pause_for_human=pause if (args.live and args.headed) else None,
                                          review_pause=review if (args.live and args.headed) else None,  # always: a human confirms every submit
                                          allow_flagged=args.allow_flagged,
-                                         get_form=greenhouse.fetch_form)
+                                         get_form=greenhouse.fetch_form, answers=form["answers"])
                 except Exception as e:
                     res = {"status": "exception", "reason": "crash", "detail": repr(e)[:200]}
                 finally:
-                    json.dump(res if 'res' in dir() else {}, open(shot.replace(".png", "_result.json"), "w"), default=str, indent=1)
+                    json.dump({**(res if 'res' in dir() else {}), "answers": form["answers"]}, open(shot.replace(".png", "_result.json"), "w"), default=str, indent=1)
                     await page.close()
                 if res["status"] == "submitted":
                     tr.mark_applied(r, res.get("detail", "submitted"))
@@ -253,8 +261,15 @@ async def main():
                     print("     (couldn't read Greenhouse's form definition; questions were matched by label)")
                 for label in res.get("not_found_on_page") or []:
                     print(f"     required, but not found on the page: {label[:100]}")
-                print(json.dumps({k: v for k, v in res.items() if k != 'filled'})[:200])
+                print(json.dumps({k: v for k, v in res.items() if k not in ("filled", "answers")})[:200])
+                form["status"] = {"dry-run-ok": "dry run, ready", "submitted": "submitted"}.get(res["status"], str(res.get("reason") or res["status"]))
+                if Path(shot).exists(): form["screenshot"] = Path(shot).name
+                sheet_path.write_text(sheet.page([form]), encoding="utf-8")
+                reviewed.append(form)
         await browser.close()
+    if reviewed:
+        Path("logs/review.html").write_text(sheet.page(reviewed), encoding="utf-8")
+        print(f"\nReview sheet: {Path('logs/review.html').resolve().as_uri()}")
     if llm.cost_note(): print("\n" + llm.cost_note())
     print(f"\nDone. Tracker written to {out}; screenshots in logs/.")
 

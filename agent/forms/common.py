@@ -257,14 +257,16 @@ def _pick(f, value, any_of):
     raise NoOptionMatch(f"no option clearly matches the stored answer; offered: {[t[:45] for t in texts[:8]]}")
 
 async def fill_field(f: Field, value, source="profile"):
-    """Fill one field. Raises when the form's choices do not clearly include the answer."""
+    """Fill one field and return what was entered. Raises when the form's choices do not clearly include the answer."""
     any_of = source != "sensitive"   # e.g. how_heard lists alternatives; a race list means all of them
     if f.kind == "file":
-        await f.handle.set_input_files(value); return
+        await f.handle.set_input_files(value); return Path(str(value)).name
     if f.kind == "select":
-        await f.handle.select_option(value=f.options[_pick(f, value, any_of)][1]); return
+        i = _pick(f, value, any_of)
+        await f.handle.select_option(value=f.options[i][1]); return f.options[i][0]
     if f.kind == "radio-group":
-        await f.options[_pick(f, value, any_of)][1].check(); return
+        i = _pick(f, value, any_of)
+        await f.options[i][1].check(); return f.options[i][0]
     if f.kind == "checkbox-group":
         texts = [t for t, _ in f.options]
         values = value if isinstance(value, list) else [value]
@@ -273,13 +275,14 @@ async def fill_field(f: Field, value, source="profile"):
             raise NoOptionMatch(f"the options do not clearly include the stored answer: {[t[:45] for t in texts[:8]]}")
         for i in picks:
             if i is not None: await f.options[i][1].check()
-        return
+        return ", ".join(texts[i] for i in dict.fromkeys(picks) if i is not None)
     if f.kind == "checkbox":
         if str(value).lower() in ("yes", "true", "1"):
             await f.handle.check()
             if not await f.handle.evaluate("e=>e.checked"):
                 raise ValueError(f"checkbox did not register: {f.label!r}")
-        return
+            return "Checked"
+        return "Not checked"
     values = value if isinstance(value, list) else [value]
     if len(values) > 1 and not any_of and not f.multi and \
             not (f.kind == "text" and not f.key and await f.handle.evaluate("e => !!e.closest('[class*=is-multi]')")):
@@ -300,12 +303,14 @@ async def fill_field(f: Field, value, source="profile"):
                     if not any_of or n == len(values) - 1: raise
                     continue
                 if any_of or picked[-1] is None: break
-            if any(picked): return
+            if any(picked): return ", ".join(filter(None, picked))
             await f.handle.fill(str(values[0]))
             if combo:   # without a suggestion list, make sure the widget keeps the typed text
                 await f.page.keyboard.press("Tab")
                 await f.page.wait_for_timeout(200)
                 if not await f.handle.input_value():
                     raise NoOptionMatch("the widget discarded the typed answer")
-            return
-    await f.handle.fill(", ".join(str(v) for v in values))
+            return str(values[0])
+    text = ", ".join(str(v) for v in values)
+    await f.handle.fill(text)
+    return text

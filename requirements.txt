@@ -3,4 +3,5 @@ httpx
 openpyxl
 anthropic>=2.25,<3
 pyyaml
+pypdf
 python-dotenv

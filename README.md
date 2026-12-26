@@ -22,6 +22,7 @@ agent/forms/      snapshot.js/retag.js discover form fields; common.py maps fiel
                   your answer, or none; apply.py runs the fill+submit flow
 agent/llm.py      Claude helpers: résumé-aware role ranking + free-text answers,
                   key-gated with graceful keyword fallback
+agent/review.py   the review sheet: every answer, its source, and what is left for you
 agent/ashby.py    checks whether a posting is still on a company's public Ashby job list
 agent/greenhouse.py  reads the application form Greenhouse publishes for a posting and
                   ties its questions to the fields on the page
@@ -154,6 +155,13 @@ pauses at visible CAPTCHAs (new Greenhouse forms end in a reCAPTCHA checkbox): c
 it in the browser, press Enter in the terminal, the agent submits and verifies. The
 agent does not and will not bypass CAPTCHAs.
 
+## The review sheet
+Each run writes `logs/review.html`: for every form, what still needs you, then each answer and
+where it came from. In a live run the form's own sheet opens in the next tab when the tool pauses.
+An answer Claude wrote is used only when it quotes your profile or résumé, and the tool checks that
+the quote is really there. The sheet shows the quote, because a real quote can still be the wrong
+one for the question. Otherwise the question is left for you.
+
 ## Assist mode — companies that need a human anyway
     python run.py --tracker YourTracker.xlsx --assist --headed
 Rows on Workday, Google Careers, Apple, and custom portals open in the visible
@@ -191,7 +199,7 @@ This is a deliberate limit, not a bug.
 
 ## Audit habits that kept this honest
 Trust screenshots over logs until you've watched a few clean live runs. Read the
-LLM-answered text in `logs/*_result.json` before scaling up — it's your voice going
+LLM-answered text in `logs/review.html` before scaling up — it's your voice going
 out. And keep the human on the CAPTCHA click and the essay questions that deserve
 a person (some companies explicitly require it; respect that).
 
@@ -204,7 +212,8 @@ question for you. A job whose location it can't place is left for you too.
 Claude calls use Opus 5.6 (`MODEL` in `agent/llm.py`): $4 per million tokens in, $20 out. Each run
 prints how many requests it made and roughly what they cost. Anthropic keeps requests to this model for 30 days.
 Without an API key nothing is sent. With one:
-- Free-text answers send the `candidate`, `work` and `answers` sections, plus the company, role and question.
+- Answers to questions your profile doesn't cover send the `candidate`, `work` and `answers` sections,
+  your résumé's text, and the company, role, location, posting link and question.
 - Role matching sends `candidate`, `work` and `search`, your résumé PDF, and the job titles and locations.
 
 `eeoc`, `policy`, the portfolio password and file paths are never sent, unless you typed them into another section.
