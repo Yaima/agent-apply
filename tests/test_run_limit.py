@@ -6,7 +6,7 @@ import run
 
 
 class TestLimit(unittest.IsolatedAsyncioTestCase):
-    async def test_limit_counts_every_form_opened(self):
+    async def test_limit_counts_every_form_opened_and_closed_rows_are_skipped(self):
         home = os.getcwd()
         with open(os.path.join(os.path.dirname(run.__file__), "profile.example.yaml")) as f: profile = f.read()
         with tempfile.TemporaryDirectory() as d:
@@ -17,11 +17,12 @@ class TestLimit(unittest.IsolatedAsyncioTestCase):
                 row = [None] * 16
                 row[1], row[2], row[4], row[10] = f"Co{i}", "Designer", "Austin, TX", f"https://boards.greenhouse.io/acme/jobs/{i + 1}"
                 wb.active.append(row)
+            wb.active.cell(2, 13).value = "Posting closed"
             wb.save("t.xlsx")
             opened = []
 
             async def fill(page, url, ats, profile, job, shot, **kw):
-                opened.append(job["location"])
+                opened.append((job["company"], job["location"]))
                 return {"status": "exception", "reason": "required-fields-unresolved", "filled": []}
             pw = mock.MagicMock()
             browser = pw.return_value.__aenter__.return_value.chromium.launch = mock.AsyncMock()
@@ -31,7 +32,7 @@ class TestLimit(unittest.IsolatedAsyncioTestCase):
                     mock.patch.object(run.flow, "run", fill), mock.patch.object(sys, "argv", ["run.py", "--tracker", "t.xlsx", "--limit", "2"]):
                 await run.main()
             os.chdir(home)
-        self.assertEqual(opened, ["Austin, TX"] * 2)
+        self.assertEqual(opened, [("Co1", "Austin, TX"), ("Co2", "Austin, TX")])
 
 
 if __name__ == "__main__":

@@ -19,6 +19,15 @@ def backup(path, keep=10):
         except OSError: pass
     return dest
 
+def column(sh, name):
+    """The number of the column with this heading, adding it after the last heading if it's missing."""
+    heads = [str(c.value or "").strip().lower() for c in sh[1]]
+    if name.lower() in heads: return heads.index(name.lower()) + 1
+    last = max((i for i, h in enumerate(heads, 1) if h), default=0)
+    new = max(last, 17) + 1               # columns A to Q have fixed meanings
+    sh.cell(1, new).value = name
+    return new
+
 class Tracker:
     def __init__(self, path: str, out_path: str):
         self.wb = load_workbook(path)
@@ -38,6 +47,9 @@ class Tracker:
             applied = self.sh.cell(r, COLS["applied"]).value
             if url and not applied:
                 yield r, self.sh.cell(r, 2).value, self.sh.cell(r, 3).value, str(url).strip()
+
+    def is_closed(self, r):
+        return self.sh.cell(r, COLS["status"]).value == "Posting closed"
 
     def location(self, r):
         """Where the job is, from the tracker's Address and City columns."""
@@ -65,7 +77,7 @@ class Tracker:
 
     def clear_closed(self, r):
         """Undo an earlier "Posting closed" once the posting turns out to be open."""
-        if self.sh.cell(r, COLS["status"]).value == "Posting closed":
+        if self.is_closed(r):
             self.sh.cell(r, COLS["status"]).value = None
 
     def mark_needs_check(self, r, detail=""):

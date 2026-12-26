@@ -124,7 +124,8 @@ Then work it with assist mode (above) — you sign in, the tool types.
 ## Find new openings at companies you care about
     python3 discover.py --tracker YOUR_SPREADSHEET.xlsx --companies "figma, roblox, notion"
 
-New matching roles get added to your spreadsheet, ready for the next run.
+New matching roles from the last 30 days get added to your spreadsheet, with the date posted and
+the pay when the company gives them. For older ones too, add `--max-age-days 0`.
 
 ## Where your data goes
 Your `profile.yaml`, `.env` key, trackers (`*.xlsx`), `resume/`, `logs/`, and `backups/` are

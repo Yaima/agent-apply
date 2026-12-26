@@ -70,6 +70,7 @@ search:                            # used by discover.py to find roles that fit 
   near: null                       # default commute area for discover.py --near (LLM matching),
                                    # e.g. "San Francisco Bay Area" — keeps commutable + Remote roles,
                                    # drops far metros. null = no location filter unless you pass --near.
+  max_age_days: 30                 # add only postings this recent; 0 = any age
   title_match: null                # advanced: a raw regex here overrides the lists above
   title_exclude: null
 
