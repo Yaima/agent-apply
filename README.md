@@ -22,6 +22,7 @@ agent/forms/      snapshot.js/retag.js discover form fields; common.py maps fiel
                   your answer, or none; apply.py runs the fill+submit flow
 agent/llm.py      Claude helpers: résumé-aware role ranking + free-text answers,
                   key-gated with graceful keyword fallback
+agent/referrals.py  people you know at a company, from your LinkedIn export or profile
 agent/review.py   the review sheet: every answer, its source, and what is left for you
 agent/ashby.py    checks whether a posting is still on a company's public Ashby job list
 agent/greenhouse.py  reads the application form Greenhouse publishes for a posting and
@@ -178,6 +179,14 @@ form that contains it unchanged. To use your version again, save it under `answe
     - company: Figma
       match: why do you want to join
       answer: "Your own words"
+
+## Referrals
+Referred applicants get far more interviews than people who apply cold, so the tool points out jobs
+where you know someone. Download your connections from LinkedIn and set `referrals.connections_csv`,
+or list people under `referrals.people`. New rows from `discover.py` and every run then fill a
+`Referral` column. In `--live` and `--assist` runs the tool asks before opening the form: press `r`
+to set the row aside for 7 days while you ask. Matching is by company name, so check that the person
+still works there. Names stay on your computer and are never sent to Claude.
 
 ## Assist mode — companies that need a human anyway
     python run.py --tracker YourTracker.xlsx --assist --headed
