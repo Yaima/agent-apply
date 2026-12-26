@@ -65,6 +65,36 @@ class TestMapField(unittest.TestCase):
         v, s = map_field(mk("textarea", "Why do you want to join us?"), self.profile)
         self.assertEqual((v, s), ("Because mission", "profile"))
 
+    def test_words_inside_other_words_do_not_match(self):
+        self.profile["eeoc"].update(hispanic_latino="No", race_ethnicity="Asian")
+        self.profile["candidate"]["location"] = "Austin, TX"
+        for label in ("Describe your experience with platinum-tier accounts", "How do you embrace feedback?",
+                      "Tell us about your capacity planning experience", "GitHub URL"):
+            self.assertEqual(map_field(mk("text", label), self.profile), (None, None), label)
+
+    def test_common_labels_still_map(self):
+        self.profile["candidate"].update(phone="555", location="Austin, TX", website="https://s.example")
+        self.profile["work"].update(current_title="Designer", how_heard=["Company Website"], notice_period="soon")
+        for label, want in (("Phone *", "555"), ("Location (City) *", "Austin, TX"), ("Portfolio URL", "https://s.example"),
+                            ("What city do you live in?", "Austin, TX"), ("Current title", "Designer"),
+                            ("Where are you currently based?", "Austin, TX"), ("When are you available to start?", "soon"),
+                            ("How did you hear about Acme?", ["Company Website"])):
+            self.assertEqual(map_field(mk("text", label), self.profile), (want, "profile"), label)
+
+    def test_word_terms_does_not_turn_sponsorship_into_consent(self):
+        self.profile["work"]["requires_sponsorship"] = False
+        f = mk("select", "Do you require visa sponsorship under the terms of this role?", options=[("Yes", 1), ("No", 0)])
+        self.assertEqual(map_field(f, self.profile), ("No", "sensitive"))
+
+    def test_consent_that_mentions_a_sensitive_topic_goes_to_human(self):
+        self.profile["work"]["requires_sponsorship"] = False
+        f = mk("select", "I acknowledge this role does not offer visa sponsorship", options=[("Yes", 1), ("No", 0)])
+        self.assertEqual(map_field(f, self.profile), (None, "sensitive-missing"))
+
+    def test_other_uploads_do_not_get_the_resume(self):
+        self.assertEqual(map_field(mk("file", "Transcript"), self.profile), (None, "file-missing"))
+        self.assertEqual(map_field(mk("file", "Cover letter"), self.profile), (None, "file-missing"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,15 @@
     return e.placeholder || e.name || '';
   };
   const norm = (t) => (t || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  // A file input's own label often just says "Attach"; then the nearest section naming the document counts.
+  const doc = /\br[eé]sum[eé]|\bcv\b|curriculum vitae|\bcover\b/i;
+  const fileLab = (e) => {
+    const own = norm(lab(e));
+    if (own && (doc.test(own) || !/^(attach|upload|choose|browse|select|drop|drag|add|file)\b/i.test(own))) return own;
+    let n = e.closest('div,section,fieldset');
+    for (let i = 0; i < 4 && n; i++) { const t = (n.innerText || '').slice(0, 120); if (doc.test(t)) return norm(t); n = n.parentElement; }
+    return 'resume';
+  };
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1; };
   const req = (e, L) => e.required || e.getAttribute('aria-required') === 'true' || /[*✱]/.test(L);
   window.__aa = window.__aa || 0;
@@ -16,12 +25,12 @@
     const tag = e.tagName.toLowerCase(), typ = (e.type || 'text').toLowerCase();
     if (['hidden', 'submit', 'button', 'search'].includes(typ)) continue;
     if (typ !== 'file' && !vis(e)) continue;
+    if (typ === 'text' && tag === 'input' && e.getAttribute('aria-hidden') === 'true') continue;  // e.g. react-select's validation shadow input
     let L = norm(lab(e));
     if (typ === 'file') {
-      let n = e.closest('div,section,fieldset'), sec = '';
-      for (let i = 0; i < 4 && n; i++) { const t = (n.innerText || '').slice(0, 120); if (/resume|cv|cover/i.test(t)) { sec = t; break; } n = n.parentElement; }
+      const F = fileLab(e);
       e.dataset.aa = ++window.__aa;
-      out.push({ aa: window.__aa, kind: 'file', label: norm(sec) || 'resume', required: true, name: e.name || '', options: [] });
+      out.push({ aa: window.__aa, kind: 'file', label: F, required: /resume|résumé|\bcv\b/i.test(F.slice(0, 40)) ? !/optional/i.test(F) : req(e, F), name: e.name || '', options: [] });
       continue;
     }
     if (typ === 'radio') {

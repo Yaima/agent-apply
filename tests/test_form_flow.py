@@ -1,0 +1,163 @@
+"""The real fill/submit flow, run in Chromium against local test pages. No network."""
+import copy, os, tempfile, unittest
+from unittest import mock
+from playwright.async_api import async_playwright
+from agent.forms import apply as flow
+
+SUBMIT = "<button type=submit>Submit application</button>"
+DONE = "document.body.innerHTML = '<h1>Application submitted</h1>'"
+
+
+def select(label, *options, required=True):
+    opts = "".join(f"<option>{o}</option>" for o in options)
+    return (f"<div><label for=q>{label}</label><select id=q {'required' if required else ''}>"
+            f"<option value=''>Select...</option>{opts}</select></div>")
+
+
+def combobox(label, *options):
+    opts = "".join(f"<li role=option onclick=\"q.value=this.innerText;lb.style.display='none'\">{o}</li>" for o in options)
+    return (f"<div><label for=q>{label}</label><input id=q role=combobox aria-controls=lb required autocomplete=off "
+            f"onclick=\"lb.style.display='block'\"><ul id=lb role=listbox style='display:none'>{opts}</ul></div>")
+
+
+class TestFormFlow(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        env = mock.patch.dict(os.environ); env.start(); self.addCleanup(env.stop)
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        resume = os.path.join(self.dir.name, "resume.pdf")
+        with open(resume, "wb") as f: f.write(b"%PDF-1.4 fake")
+        self.profile = {
+            "candidate": {"email": "sam@example.com", "resume_path": resume, "cover_letter_path": None,
+                          "website": "https://sam.example"},
+            "work": {}, "eeoc": {}, "answers": {"custom": []}, "policy": {"min_confidence": 0.9}}
+        pw = await async_playwright().start()
+        self.addAsyncCleanup(pw.stop)
+        try:
+            browser = await pw.chromium.launch()
+        except Exception as e:
+            if "Executable doesn't exist" in str(e): self.skipTest("Chromium not installed")
+            raise
+        self.addAsyncCleanup(browser.close)
+        self.page = await browser.new_page()
+        self.page.set_default_timeout(4000)
+        # the flow waits seconds for real sites to render; these pages are static
+        wait = self.page.wait_for_timeout
+        self.page.wait_for_timeout = lambda ms: wait(min(ms, 50))
+
+    async def fill(self, extra="", *, live=False, review=None, on_submit=DONE, after="", profile=None, ats="greenhouse", pause=None):
+        prof = copy.deepcopy(self.profile)
+        for path, v in (profile or {}).items():
+            section, key = path.split("."); prof[section][key] = v
+        html = (f"<html><head><title>Job</title></head><body><form onsubmit=\"event.preventDefault();window.sent=1;{on_submit}\">"
+                "<div><label for=e>Email *</label><input id=e type=email required></div>"
+                f"<div><label for=r>Resume *</label><input type=file id=r></div>{extra}{SUBMIT}</form>{after}</body></html>")
+
+        async def serve(route): await route.fulfill(body=html, content_type="text/html")
+        await self.page.route("**/*", serve)
+        self.todo = []
+
+        async def reviewer(page, todo):
+            self.todo.append(list(todo))
+            return await review(page, todo) if review else "submit"
+        return await flow.run(self.page, "https://jobs.test/1", ats, prof, {"company": "T", "role": "R"},
+                              os.path.join(self.dir.name, "s.png"), live=live, confirm_timeout=1500,
+                              review_pause=reviewer if live else None, pause_for_human=pause)
+
+    async def value(self, css="#q"):
+        return await self.page.locator(css).input_value()
+
+    # --- answers match exactly, or stop ---
+    async def test_selects_male_not_female(self):
+        r = await self.fill(select("Gender *", "Female", "Male"), profile={"eeoc.gender": "Male"})
+        self.assertEqual((r["status"], await self.value()), ("dry-run-ok", "Male"))
+
+    async def test_selects_no_not_not_sure(self):
+        r = await self.fill(select("Will you need sponsorship? *", "Not sure / unknown", "Yes", "No"),
+                            profile={"work.requires_sponsorship": False})
+        self.assertEqual((r["status"], await self.value()), ("dry-run-ok", "No"))
+
+    async def test_combobox_picks_the_stored_answer(self):
+        r = await self.fill(combobox("Race / ethnicity *", "White", "Asian"), profile={"eeoc.race_ethnicity": "Asian"})
+        self.assertEqual((r["status"], await self.value()), ("dry-run-ok", "Asian"))
+
+    async def test_combobox_without_the_answer_is_left_blank(self):
+        r = await self.fill(combobox("Race / ethnicity *", "Black or African American", "White"),
+                            profile={"eeoc.race_ethnicity": "Asian"})
+        self.assertEqual((r["reason"], await self.value()), ("required-fields-unresolved", ""))
+
+    async def test_combobox_declines_when_no_answer_is_stored(self):
+        r = await self.fill(combobox("Disability status *", "No, I don't have a disability", "I do not want to answer"))
+        self.assertEqual((r["status"], await self.value()), ("dry-run-ok", "I do not want to answer"))
+
+    async def test_repeated_required_label_is_reported(self):
+        two = "".join(f"<fieldset><label for={i}>Company website *</label><input id={i} required></fieldset>" for i in ("d1", "d2"))
+        r = await self.fill(two)
+        self.assertEqual(r["reason"], "required-fields-unresolved")
+        self.assertEqual([label for label, _ in r["unmapped"]], ["Company website *"])
+
+    async def test_hidden_validation_input_is_not_a_field(self):
+        shadow = "<input required aria-hidden=true tabindex=-1 style='opacity:0'>"
+        r = await self.fill(combobox("Gender *", "Male", "Female").replace("</div>", shadow + "</div>"),
+                            profile={"eeoc.gender": "Male"})
+        self.assertEqual(r["status"], "dry-run-ok")
+
+    # --- uploads ---
+    async def test_optional_cover_letter_does_not_block(self):
+        r = await self.fill("<div><label for=c>Cover letter</label><input type=file id=c></div>")
+        self.assertEqual(r["status"], "dry-run-ok")
+        self.assertEqual(await self.page.evaluate("c.files.length"), 0)
+
+    async def test_required_cover_letter_still_stops(self):
+        r = await self.fill("<div><label for=c>Cover letter *</label><input type=file id=c required></div>")
+        self.assertEqual(r["reason"], "required-fields-unresolved")
+
+    async def test_attach_button_label_uses_its_section(self):
+        r = await self.fill("<div><p>Cover Letter</p><div><label for=c>Attach</label><input type=file id=c></div></div>")
+        self.assertEqual(r["status"], "dry-run-ok")
+        self.assertEqual(await self.page.evaluate("[r.files.length, c.files.length]"), [1, 0])
+
+    # --- live runs ---
+    async def test_person_completes_an_unresolved_field_then_submits(self):
+        async def review(page, todo):
+            await page.fill("#q", "blue"); return "submit"
+        r = await self.fill("<div><label for=q>Best color? *</label><input id=q required></div>", live=True, review=review)
+        self.assertEqual((r["status"], self.todo), ("submitted", [["Best color? *"]]))
+
+    async def test_submitting_with_a_blank_required_field_asks_again(self):
+        async def review(page, todo):
+            return "submit" if len(self.todo) == 1 else "skip"
+        r = await self.fill("<div><label for=q>Best color? *</label><input id=q required></div>", live=True, review=review)
+        self.assertEqual((r["reason"], len(self.todo)), ("human-skipped", 2))
+        self.assertIsNone(await self.page.evaluate("window.sent ?? null"))
+
+    async def test_ashby_is_never_submitted(self):
+        r = await self.fill("<div><label for=q>Best color? *</label><input id=q required></div>", live=True, ats="ashby")
+        self.assertEqual((r["status"], self.todo), ("exception", []))
+
+    async def test_captcha_comes_after_review(self):
+        order = []
+        async def review(page, todo): order.append("review"); return "submit"
+        async def pause(page): order.append("captcha")
+        r = await self.fill("<div class=g-recaptcha style='width:300px;height:70px'></div>", live=True, review=review, pause=pause)
+        self.assertEqual((r["status"], order), ("submitted", ["review", "captcha"]))
+
+    # --- proof of submission ---
+    async def test_old_thank_you_text_is_not_confirmation(self):
+        r = await self.fill(live=True, on_submit="", after="<p>Thank you for your interest.</p>")
+        self.assertEqual(r["reason"], "no-confirmation-after-submit")
+
+    async def test_confirmation_counts_when_the_form_is_replaced(self):
+        r = await self.fill(live=True, on_submit="document.body.innerHTML='<p>Thank you!</p>'", after="<p>Thank you for your interest.</p>")
+        self.assertEqual(r["status"], "submitted")
+
+    async def test_person_pressing_the_pages_own_button_is_recorded(self):
+        async def review(page, todo):
+            await page.click("button"); return "submit"
+        r = await self.fill(live=True, review=review)
+        self.assertEqual(r["status"], "submitted")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -18,7 +18,8 @@ run.py            apply loop: liveness → classify ATS → fill → human-revie
                   Also --check (liveness sweep) and --mark (manual status), no browser
 agent/ats.py      ATS detection from URL/HTML; AUTOMATABLE and RECAPTCHA_V3 sets
 agent/forms/      snapshot.js/retag.js discover form fields; common.py maps fields ↔ profile
-                  (sensitive fields never guessed); apply.py runs the fill+submit flow
+                  (sensitive fields never guessed); match.py picks the one option that states
+                  your answer, or none; apply.py runs the fill+submit flow
 agent/llm.py      Claude helpers: résumé-aware role ranking + free-text answers,
                   key-gated with graceful keyword fallback
 agent/tracker.py  the .xlsx read/write, status marks, and backups/
@@ -60,6 +61,8 @@ enforces, in your favor:
   profile. Missing → the form's "decline to self-identify" option; no decline
   option → Exceptions. The LLM never guesses these, and never invents employers,
   dates, or facts.
+- A stored answer is selected only when exactly one option clearly states it. No match,
+  or more than one, → left for you.
 - `start_in_days: 14` computes "available from <date>" at run time — no stale dates.
 - `answers.custom` is a no-code answer map: when a run reports an unresolved
   question, add `{match: "phrase from the question", answer: "..."}` and re-run.
@@ -120,8 +123,9 @@ Discovered Google/Apple/Workday rows are tagged accordingly — applied by hand 
 With no `--company`/`--rows`, it works every unapplied row (capped by `--limit` /
 `policy.max_per_run`). **A human always confirms each submit:** `--live` requires `--headed`,
 and the tool fills each form, then pauses so you inspect it (fix any field by hand) and
-press Enter to submit — there is no fully-automated submit path, by design. It still pauses
-for you to click any visible CAPTCHA first.
+press Enter to submit — there is no fully-automated submit path, by design. Required fields it
+couldn't answer are listed at that pause so you can complete them in the browser. After your
+review it pauses again if there is a visible CAPTCHA to click.
 
 The tracker is edited **in place** (a timestamped snapshot is saved under `backups/` first).
 Two no-browser helpers work on the same file, honoring `--rows`/`--company`:
@@ -198,6 +202,9 @@ fields are never guessed, a missing résumé routes to a human, dedup, liveness,
 no-double-apply guard, LLM-no-key fallback):
 
     python -m unittest discover -s tests -v
+
+`tests/test_form_flow.py` drives the real filling code against local test pages in Chromium,
+and is skipped if the browser isn't installed. Nothing in the tests touches a real job site.
 
 ## Contributing
 Contributions welcome — bug reports, new ATS fetchers, and form-mapping improvements

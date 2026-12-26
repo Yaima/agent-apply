@@ -32,24 +32,47 @@ async def detect_blockers(page):
         return "login-wall"
     return None
 
+async def _needs_answer(f):
+    """False for a repeated control that is hidden, gone, or already answered."""
+    if f.kind == "radio-group":
+        return not any([await opt.is_checked() for _, opt in f.options])
+    if not await f.handle.count(): return False
+    if f.kind != "file" and not await f.handle.is_visible(): return False
+    return not await f.handle.input_value()
+
 async def fill_fields(page, fields, profile, job):
+    """Returns (filled, unmapped, lowest LLM confidence). unmapped = required fields left for a person."""
     filled, unmapped, min_conf, seen = [], [], 1.0, set()
     for f in fields:
-        if (f.label, f.kind) in seen: continue
+        if f.kind != "file" and not f.label:
+            if f.required: unmapped.append((f.name or "(unlabelled field)", "needs human: field has no readable label"))
+            continue
+        if (f.label, f.kind) in seen:
+            # the label can't tell the two apart, so the first one's answer may be wrong here
+            if f.required and f.kind != "checkbox" and await _needs_answer(f):
+                unmapped.append((f.label, "needs human: another field has the same label"))
+            continue
         seen.add((f.label, f.kind))
         value, source = common.map_field(f, profile)
-        async def with_retry(op, fld):
+        async def with_retry(op):
             try:
-                return await op(fld), fld
+                return await op()
+            except common.NoOptionMatch:
+                raise                       # a wrong or missing choice won't improve on a second try
             except Exception:
-                if not await common.retag(fld): raise
-                return await op(fld), fld
+                if not await common.retag(f): raise
+                return await op()
         if source == "file-missing":
             if f.required:
-                unmapped.append((f.label, "needs human: required file (résumé/cover letter) — check candidate.resume_path points to an existing file"))
+                unmapped.append((f.label, "needs human: required file — check that candidate.resume_path / cover_letter_path points to an existing file"))
             continue
         if source == "sensitive-missing":
-            chosen, f = (await with_retry(lambda g: common.pick_combobox_option(g, common.DECLINE_RX), f)) if f.kind in ("text","select") else (None, f)
+            chosen = None
+            if f.kind == "text":
+                try:
+                    chosen = await with_retry(lambda: common.choose_combobox(f, common.match_decline))
+                except Exception:
+                    pass                    # no decline option: left for the person below
             if chosen:
                 filled.append((f.label, f"decline:{chosen[:40]}")); continue
             if f.required:
@@ -67,23 +90,28 @@ async def fill_fields(page, fields, profile, job):
         if value is None:
             continue
         try:
-            if source in ("sensitive", "llm") and f.kind == "text":
-                vals = value if isinstance(value, list) else [value]
-                got = []
-                for v in vals:
-                    rx = common.sensitive_rx(v) if source == "sensitive" else common.value_rx(v)
-                    chosen, f = await with_retry(lambda g: common.pick_combobox_option(g, rx), f)
-                    if chosen: got.append(chosen)
-                if got:
-                    filled.append((f.label, f"{source}:{','.join(t[:25] for t in got)}")); continue
-            _, f = await with_retry(lambda g: common.fill_field(g, value), f)
+            await with_retry(lambda: common.fill_field(f, value, source))
             filled.append((f.label, source))
         except Exception as e:
             if f.required:
-                unmapped.append((f.label, f"fill-error: {repr(e)[:120]}"))
+                unmapped.append((f.label, f"fill-error: {str(e)[:200]}"))
     return filled, unmapped, min_conf
 
-async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_for_human=None, review_pause=None, allow_flagged=False):
+# Confirmation must be new: wording that was already on the page before the click only counts
+# once the form itself is gone.
+_COUNT_CONFIRM = "rx => (document.body.innerText.match(new RegExp(rx, 'gi')) || []).length"
+_CONFIRMED = """([rx, before]) => {
+  const found = (document.body.innerText.match(new RegExp(rx, 'gi')) || []).length;
+  if (found > before) return true;
+  const shown = [...document.querySelectorAll('input:not([type=hidden]), textarea, select')]
+    .some(e => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1; });
+  return found > 0 && !shown;
+}"""
+# True when the browser itself would block the submit because a required field is empty or invalid.
+_BLOCKED = "b => !!b.form && !b.form.noValidate && !b.formNoValidate && !b.form.checkValidity()"
+_CAPTCHA_SOLVED = """() => [...document.querySelectorAll('[name=g-recaptcha-response],[name=h-captcha-response]')].some(e => e.value)"""
+
+async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_for_human=None, review_pause=None, allow_flagged=False, confirm_timeout=20000):
     """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped)."""
     await goto_application(page, url, ats)
     body = await page.content()
@@ -104,7 +132,7 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
             return {"status": "exception", "reason": "no-application-form", "detail": f"{len(fields)} fields found"}
     filled, unmapped, min_conf = await fill_fields(page, fields, profile, job)
     await page.screenshot(path=screenshot_path, full_page=True)
-    if unmapped:
+    if unmapped and (not live or review_pause is None or (ats in INVISIBLE_CAPTCHA_ATS and not allow_flagged)):
         return {"status": "exception", "reason": "required-fields-unresolved",
                 "detail": "; ".join(l for l, _ in unmapped[:5]), "filled": filled, "unmapped": unmapped}
     if not live:
@@ -118,28 +146,40 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
                 "detail": f"{ats} uses invisible reCAPTCHA v3, which scores the whole browser session; "
                           "automated submits get flagged as spam. The form was filled for your reference — "
                           "apply by hand in your normal browser, or use --assist to fill it inside your own session."}
-    blocker = await detect_blockers(page)
-    if blocker == "captcha-challenge":
-        if pause_for_human:
-            await pause_for_human(page)   # human clicks the checkbox, then we continue
-        else:
-            return {"status": "exception", "reason": "captcha-needs-human", "detail": page.url,
-                    "filled": filled}
     btn = page.locator("button:visible, input[type=submit]:visible").filter(has_text=SUBMIT_RX).first
     if not await btn.count():
-        return {"status": "exception", "reason": "no-submit-button", "detail": "", "filled": filled}
-    # Final, authoritative human gate: the reviewer decides submit vs skip. Nothing is
-    # clicked until they choose "submit". (review_pause returns "submit" | "skip".)
-    if await review_pause(page) == "skip":
-        return {"status": "exception", "reason": "human-skipped", "filled": filled,
-                "detail": "you chose not to submit this one"}
+        return {"status": "exception", "reason": "no-submit-button", "detail": "", "filled": filled, "unmapped": unmapped}
+    # Final, authoritative human gate: the reviewer finishes anything unresolved in the browser,
+    # then decides submit vs skip. Nothing is clicked until they choose "submit".
+    todo = [label for label, _ in unmapped]
+    before = await page.evaluate(_COUNT_CONFIRM, CONFIRM_RX.pattern)
+    while True:
+        if await review_pause(page, todo) == "skip":
+            return {"status": "exception", "reason": "human-skipped", "filled": filled, "unmapped": unmapped,
+                    "detail": "you chose not to submit this one" + (f"; unresolved: {'; '.join(todo[:5])}" if todo else "")}
+        if not await btn.count():   # the reviewer pressed the page's own submit button
+            if await page.evaluate(_CONFIRMED, [CONFIRM_RX.pattern, before]):
+                return {"status": "submitted", "filled": filled, "unmapped": unmapped, "confidence": min_conf,
+                        "detail": "submitted by hand; confirmation text detected"}
+            return {"status": "exception", "reason": "no-confirmation-after-submit", "detail": page.url,
+                    "filled": filled, "unmapped": unmapped}
+        if not await btn.evaluate(_BLOCKED): break
+        todo = ["the form still has an empty or invalid required field"]
+    # CAPTCHA comes after the review because a solved one expires within minutes.
+    if await detect_blockers(page) == "captcha-challenge" and not await page.evaluate(_CAPTCHA_SOLVED):
+        if not pause_for_human:
+            return {"status": "exception", "reason": "captcha-needs-human", "detail": page.url,
+                    "filled": filled, "unmapped": unmapped}
+        await pause_for_human(page)   # human clicks the checkbox, then we continue
+    # what the person actually approved, including fields they completed by hand
+    await page.screenshot(path=screenshot_path, full_page=True)
     await btn.click()
     try:
         await page.wait_for_function(
-            """rx => new RegExp(rx, 'i').test(document.body.innerText)""",
-            arg=CONFIRM_RX.pattern, timeout=20000)
+            _CONFIRMED, arg=[CONFIRM_RX.pattern, before], timeout=confirm_timeout)
         await page.screenshot(path=screenshot_path.replace(".png", "_confirm.png"), full_page=True)
-        return {"status": "submitted", "filled": filled, "confidence": min_conf,
+        return {"status": "submitted", "filled": filled, "unmapped": unmapped, "confidence": min_conf,
                 "detail": "confirmation text detected"}
     except Exception:
-        return {"status": "exception", "reason": "no-confirmation-after-submit", "detail": page.url}
+        return {"status": "exception", "reason": "no-confirmation-after-submit", "detail": page.url,
+                "filled": filled, "unmapped": unmapped}
