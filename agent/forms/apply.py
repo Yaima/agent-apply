@@ -18,7 +18,12 @@ async def goto_application(page, url, ats):
         loc = page.locator(sel).first
         try:
             if await loc.count() and await loc.is_visible():
-                await loc.click(); await page.wait_for_timeout(2500); break
+                href = await loc.evaluate("e => e.tagName === 'A' && e.target && e.target !== '_self' ? e.href : ''")
+                if href.startswith("http"):     # would open a new tab, which this page never sees
+                    await page.goto(href, wait_until="domcontentloaded", timeout=45000)
+                else:
+                    await loc.click()
+                await page.wait_for_timeout(2500); break
         except Exception:
             pass
 
@@ -113,8 +118,13 @@ _CONFIRMED = """([rx, before]) => {
 _BLOCKED = "b => !!b.form && !b.form.noValidate && !b.formNoValidate && !b.form.checkValidity()"
 _CAPTCHA_SOLVED = """() => [...document.querySelectorAll('[name=g-recaptcha-response],[name=h-captcha-response]')].some(e => e.value)"""
 
+FRAME = 'iframe[src*="greenhouse"], iframe[src*="ashbyhq"], iframe#grnhse_iframe[src]'
+
+def _is_form(fields):
+    return any(f.kind == "file" or "email" in f.label.lower() for f in fields)
+
 async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_for_human=None, review_pause=None, allow_flagged=False, confirm_timeout=20000,
-              get_questions=None):
+              get_questions=None, form_timeout=8000):
     """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped).
     get_questions(urls, html) reads a Greenhouse posting's published form; without it, labels decide."""
     await goto_application(page, url, ats)
@@ -125,15 +135,23 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
         return {"status": "exception", "reason": "ai-policy-human-required",
                 "detail": "posting declares an AI-usage policy for applications; complete by hand"}
     fields = await common.discover(page)
-    if not any(f.kind == "file" for f in fields) and not any("email" in f.label.lower() for f in fields):
-        # custom-domain sites often embed the real form in a Greenhouse/Ashby iframe — follow it
-        src = await page.evaluate("""()=>{const f=document.querySelector('iframe[src*="greenhouse"],iframe[src*="ashbyhq"],#grnhse_iframe');return f?f.src:null}""")
-        if src:
-            await page.goto(src, wait_until="domcontentloaded", timeout=45000)
+    if not _is_form(fields):
+        # company career pages often load the form late, or inside a Greenhouse/Ashby frame
+        try:
+            await page.wait_for_selector(f"input[type=file], input[type=email], {FRAME}", state="attached", timeout=form_timeout)
+        except Exception:
+            pass
+        src = await page.evaluate("s => { const f = document.querySelector(s); return f ? f.src : null }", FRAME)
+        found = greenhouse.posting([page.url, url], await page.content()) if ats == "greenhouse" else None
+        fields = await common.discover(page)
+        for next_url in filter(None, (src, found and greenhouse.form_url(found))):
+            if _is_form(fields): break
+            await page.goto(next_url, wait_until="domcontentloaded", timeout=45000)
             await page.wait_for_timeout(2500)
             fields = await common.discover(page)
-        if not any(f.kind == "file" for f in fields) and not any("email" in f.label.lower() for f in fields):
-            return {"status": "exception", "reason": "no-application-form", "detail": f"{len(fields)} fields found"}
+        if not _is_form(fields):
+            await page.screenshot(path=screenshot_path, full_page=True)
+            return {"status": "exception", "reason": "no-application-form", "detail": f"{len(fields)} fields found at {page.url}"}
     questions = await get_questions([page.url, url], await page.content()) if get_questions and ats == "greenhouse" else []
     fields, missing = greenhouse.attach(fields, questions, common.checkbox_group) if questions else (fields, [])
     filled, unmapped, min_conf = await fill_fields(page, fields, profile, job)

@@ -134,6 +134,34 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.todo, [["Best color? (required, but not found on the page)"]])
         self.assertEqual(r["status"], "submitted")
 
+    # --- finding the form from a company career page ---
+    async def visit(self, landing, form_at):
+        form = f"<form><label for=e>Email *</label><input id=e type=email><label for=r>Resume *</label><input type=file id=r>{SUBMIT}</form>"
+
+        async def serve(route):
+            url = route.request.url
+            await route.fulfill(body=form if form_at in url else landing if "careers.test" in url else "", content_type="text/html")
+        await self.page.context.route("**/*", serve)
+        return await flow.run(self.page, "https://careers.test/x?gh_jid=123456", "greenhouse", self.profile,
+                              {"company": "T", "role": "R"}, os.path.join(self.dir.name, "s.png"), form_timeout=1000)
+
+    async def test_apply_link_that_opens_a_new_tab(self):
+        r = await self.visit("<a href='https://forms.test/apply' target=_blank>Apply now</a>", "forms.test")
+        self.assertEqual(r["status"], "dry-run-ok")
+
+    async def test_form_frame_that_loads_late(self):
+        late = ("<div id=box></div><script>setTimeout(() => { box.innerHTML = "
+                "'<iframe id=grnhse_iframe src=\"https://boards.greenhouse.io/embed/job_app?token=123456\"></iframe>' }, 400)</script>")
+        self.assertEqual((await self.visit(late, "embed/job_app"))["status"], "dry-run-ok")
+
+    async def test_page_that_only_names_the_greenhouse_board(self):
+        page = "<script src='https://boards.greenhouse.io/embed/job_board/js?for=acme'></script><h1>Designer</h1>"
+        self.assertEqual((await self.visit(page, "job_app?for=acme&token=123456"))["status"], "dry-run-ok")
+
+    async def test_no_form_reports_where_it_looked(self):
+        r = await self.visit("<h1>There are no current openings</h1>", "nowhere.test")
+        self.assertEqual((r["reason"], r["detail"]), ("no-application-form", "0 fields found at https://careers.test/x?gh_jid=123456"))
+
     # --- uploads ---
     async def test_optional_cover_letter_does_not_block(self):
         r = await self.fill("<div><label for=c>Cover letter</label><input type=file id=c></div>")

@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from urllib.parse import parse_qs, quote, unquote, urlparse
 import httpx
 
+API = "https://boards-api.greenhouse.io/v1/boards"
+
 @dataclass
 class Question:
     name: str            # Greenhouse's field name: first_name, question_123, gender, ...
@@ -26,6 +28,24 @@ def board_token(url):
     if first == "embed":                  # embed/job_board?for=acme and embed/job_app?for=acme
         return (parse_qs(p.query).get("for") or [None])[0]
     return first
+
+def is_board_home(url):
+    """True for a company's Greenhouse job list, which is where links to closed postings lead."""
+    return bool(board_token(url)) and len([s for s in urlparse(url).path.split("/") if s]) == 1
+
+def is_listed(client, url):
+    """True when Greenhouse's public API still lists this posting. False means only "not shown"."""
+    found = posting([url])
+    if not found: return False
+    try:
+        r = client.get(f"{API}/{quote(found[0], safe='')}/jobs/{found[1]}", timeout=12)
+        return r.status_code == 200 and str(r.json().get("id")) == found[1]
+    except Exception:
+        return False
+
+def form_url(found):
+    """The bare application form for a (token, job id) from posting()."""
+    return f"https://boards.greenhouse.io/embed/job_app?for={quote(found[0], safe='')}&token={found[1]}"
 
 def posting(urls, html=""):
     """(company token, job id) worked out from the page's addresses and embed script, else None."""
@@ -63,7 +83,7 @@ async def fetch_questions(urls, html="", client=None):
     """The posting's questions, or [] when they can't be read (the caller then relies on labels)."""
     found = posting(urls, html)
     if not found: return []
-    url = f"https://boards-api.greenhouse.io/v1/boards/{quote(found[0], safe='')}/jobs/{found[1]}?questions=true"
+    url = f"{API}/{quote(found[0], safe='')}/jobs/{found[1]}?questions=true"
     try:
         if client: r = await client.get(url, timeout=12)
         else:

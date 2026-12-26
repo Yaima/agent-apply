@@ -14,7 +14,7 @@ class FakeClient:
 
 
 def check(orig_url, status, final_url, text=""):
-    state, _ = liveness(FakeClient(FakeResp(status, final_url, text)), orig_url)
+    state, _, _ = liveness(FakeClient(FakeResp(status, final_url, text)), orig_url)
     return state
 
 
@@ -45,6 +45,43 @@ class TestLiveness(unittest.TestCase):
         # loose words like "position" must NOT trigger closed without a strong phrase
         self.assertEqual(check("https://x/jobs/100001", 200, "https://x/jobs/100001",
                                "We value every position and posting on our team."), "live")
+
+    def test_greenhouse_board_home_is_closed(self):
+        # what company links and Greenhouse links to a closed posting redirect to
+        for url in ("https://jobs.acme.com/jobs/engineering/san-mateo/designer/6188244?lang=en_us",
+                    "https://job-boards.greenhouse.io/acme/jobs/6188244"):
+            self.assertEqual(check(url, 200, "https://job-boards.greenhouse.io/acme?error=true"), "closed")
+
+    def test_redirect_to_a_greenhouse_posting_is_live(self):
+        self.assertEqual(check("https://jobs.acme.com/x/6188244", 200, "https://job-boards.greenhouse.io/acme/jobs/6188244"), "live")
+
+    def test_messages_inside_scripts_do_not_count(self):
+        self.assertEqual(check("https://x/jobs/100001", 200, "https://x/jobs/100001",
+                               "<script>msg={gone:'This job is no longer available'}</script><h1>Designer</h1>"), "live")
+
+    def test_reason_is_reported(self):
+        page = FakeResp(200, "https://x/jobs/100001", "<p>This role is <b>no longer</b> accepting applications.</p>")
+        self.assertEqual(liveness(FakeClient(page), "https://x/jobs/100001")[2], 'the page says "This role is no longer"')
+
+
+class TestGreenhouseHasTheLastWord(unittest.TestCase):
+    URL = "https://boards.greenhouse.io/embed/job_app?for=acme&token=8143982"
+
+    def check(self, page_status, listed, text=""):
+        class Client:
+            def get(self, url, **kw):
+                if "boards-api" not in url: return FakeResp(page_status, url, text)
+                r = FakeResp(200 if listed else 404, url); r.json = lambda: {"id": 8143982}
+                return r
+        return liveness(Client(), self.URL)[0]
+
+    def test_listed_job_is_not_closed(self):
+        self.assertEqual(self.check(200, True, "This position is closed on Fridays"), "live")
+        self.assertEqual(self.check(404, True), "http-404")
+
+    def test_unlisted_job_follows_the_page(self):
+        self.assertEqual(self.check(404, False), "closed")
+        self.assertEqual(self.check(200, False), "live")
 
 
 if __name__ == "__main__":

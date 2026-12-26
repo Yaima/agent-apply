@@ -15,25 +15,38 @@ from agent import greenhouse, llm
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
+CLOSED_RX = re.compile(r"no longer accepting|no longer available|this (job|role|position|posting)[^.]{0,30}"
+                       r"(closed|no longer|filled|removed)|position (has been|is) (closed|filled)|"
+                       r"posting (is )?closed", re.I)
+
+def _closed_reason(url, r):
+    """Why this response shows the posting is gone, or None."""
+    if r.status_code in (404, 410): return f"the page answers {r.status_code}"
+    final = str(r.url)
+    ids = re.findall(r"\d{6,}", url)
+    # A posting link that now leads to a job LIST without its id. The final address must be a
+    # known kind of list, so that sites which merely rewrite the id are not called closed.
+    if ids and ids[-1] not in final:
+        if re.search(r"/(jobs|careers|openings|positions)/?(\?|$)", final, re.I) or greenhouse.is_board_home(final):
+            return "the link now leads to the company's job list"
+    # Only text a visitor can see: scripts carry every message the site might ever show.
+    text = re.sub(r"(?is)<(script|style|template|noscript)\b.*?</\1\s*>|<!--.*?-->|<[^>]+>", " ", r.text)
+    said = CLOSED_RX.search(re.sub(r"\s+", " ", text))
+    return f'the page says "{said.group(0)}"' if said else None
+
 def liveness(client, url):
+    """Returns (state, response, reason); state is live | closed | http-<code> | unreachable:<error>."""
     try:
         r = client.get(url, follow_redirects=True, timeout=15)
-        if r.status_code in (404, 410): return "closed", r
-        if r.status_code >= 400: return f"http-{r.status_code}", r
-        final = str(r.url)
-        jid = re.search(r"/jobs?/(\d{6,})", url)
-        # closed only when a job-id URL redirected to a board LISTING that dropped the id
-        # (requires positive evidence of a listing path — avoids false "closed" on id rewrites)
-        if jid and jid.group(1) not in final and re.search(r"/(jobs|careers|openings|positions)/?(\?|$)", final, re.I):
-            return "closed", r
-        # require a strong, unambiguous closed phrase (the old loose regex false-flagged live roles)
-        if re.search(r"no longer accepting|no longer available|this (job|role|position|posting)[^.]{0,30}"
-                     r"(closed|no longer|filled|removed)|position (has been|is) (closed|filled)|"
-                     r"posting (is )?closed", r.text, re.I):
-            return "closed", r
-        return "live", r
+        why = _closed_reason(url, r)
+        if why and greenhouse.is_listed(client, url):
+            # Greenhouse itself still lists the job, so don't write it off
+            return ("live", r, "") if r.status_code < 400 else (f"http-{r.status_code}", r, "still listed by Greenhouse")
+        if why: return "closed", r, why
+        if r.status_code >= 400: return f"http-{r.status_code}", r, ""
+        return "live", r, ""
     except Exception as e:
-        return f"unreachable:{type(e).__name__}", None
+        return f"unreachable:{type(e).__name__}", None, ""
 
 async def main():
     ap = argparse.ArgumentParser()
@@ -124,14 +137,14 @@ async def main():
             for r, company, role, url in rows:
                 if not str(url).strip():
                     bad += 1; print(f"row {r:>3}  {str(company)[:18]:18} {'no-url':11} {str(role)[:42]}"); continue
-                state, _ = liveness(client, rewrite(url))
+                state, _, why = liveness(client, rewrite(url))
                 if state == "live":
                     live += 1; tag = "live"
                 elif state == "closed":
-                    closed += 1; tr.mark_closed(r); tag = "CLOSED"
+                    closed += 1; tr.mark_closed(r); tag = "CLOSED"; role = f"{str(role)[:42]} — {why}"
                 else:
                     bad += 1; tag = state
-                print(f"row {r:>3}  {str(company)[:18]:18} {tag:11} {str(role)[:42]}")
+                print(f"row {r:>3}  {str(company)[:18]:18} {tag:11} {str(role)[:110]}")
         tr.save()
         print(f"\n{len(rows)} unapplied rows checked: {live} live, {closed} closed (marked), {bad} unreachable/no-url\n-> {out}")
         return
@@ -150,11 +163,12 @@ async def main():
                     print(f"row {r:>3} {company} — human-only per policy, routed to Exceptions"); continue
                 role_url = url                       # the human-facing posting ("Apply now" lives here)
                 url = rewrite(url)                   # mapped form/embed URL — for classify + automated fill
-                state, resp = liveness(client, url)
+                state, resp, why = liveness(client, url)
                 if state == "closed":
-                    tr.mark_closed(r); print(f"row {r:>3} {company} — closed"); continue
+                    tr.mark_closed(r); print(f"row {r:>3} {company} — closed: {why}"); continue
                 if state != "live":
-                    tr.mark_exception(r, company, role, url, "unreachable", state); continue
+                    tr.mark_exception(r, company, role, url, "unreachable", f"{state} {why}".strip())
+                    print(f"row {r:>3} {company} — couldn't open the posting ({state}) {why}".rstrip()); continue
                 ats = classify(url, resp.text if resp else "", str(resp.url) if resp else "")
                 v3 = ats in RECAPTCHA_V3             # invisible reCAPTCHA v3 (Ashby): never auto-submit
                 if (ats not in AUTOMATABLE or v3):
