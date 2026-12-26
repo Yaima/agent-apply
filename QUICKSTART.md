@@ -133,8 +133,17 @@ Download your connections from LinkedIn (Settings > Data privacy > Get a copy of
 your profile. The tool then tells you when you know someone at a company. Press r to set the job
 aside for a week while you ask.
 
+## Two people, one tool
+Each person gets a folder, so profiles, resumes and spreadsheets never mix:
+
+    mkdir -p people/sam/resume
+    cp profile.example.yaml people/sam/profile.yaml
+
+Fill in that profile, put their resume in `people/sam/resume/`, and add `--person sam` to every
+command, for example `python3 run.py --person sam`. Your own files can stay where they are.
+
 ## Where your data goes
-Your `profile.yaml`, `.env` key, trackers (`*.xlsx`), `resume/`, `logs/`, and `backups/` are
+Your `profile.yaml`, `.env` key, trackers (`*.xlsx`), `people/`, `resume/`, `logs/`, and `backups/` are
 git-ignored, so publishing this folder with git leaves them out. Copying or zipping the folder
 does not: remove them first. Screenshots in `logs/` can show your personal details and your
 portfolio password.

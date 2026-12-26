@@ -14,7 +14,7 @@ from typing import NamedTuple
 from urllib.parse import quote, unquote, urlparse
 from openpyxl import load_workbook
 from agent.tracker import backup, column
-from agent import greenhouse, referrals
+from agent import greenhouse, person, referrals
 from agent.ats import RECAPTCHA_V3
 
 ALIAS = {"sony":"sonyinteractiveentertainmentglobal","playstation":"sonyinteractiveentertainmentglobal","glean":"gleanwork"}
@@ -256,8 +256,10 @@ async def main():
     ap.add_argument("--near", default=None, help='commute area to keep roles within, e.g. "Seattle area" or "<city> <zip>" (LLM match; Remote always kept)')
     ap.add_argument("--relocate", action="store_true", help="with --near: also keep strong out-of-area roles as relocation options")
     ap.add_argument("--max-age-days", type=int, default=None, help="skip postings older than this; 0 = any age (default: profile.search.max_age_days, else 30)")
+    ap.add_argument("--person", default=None, help="use people/<name>/ for the profile, résumé, tracker and logs")
     ap.add_argument("--profile", default="profile.yaml")
     args = ap.parse_args()
+    if args.person: person.enter(args.person)
     from agent import llm
     llm.load_env()
     try:
@@ -421,7 +423,7 @@ async def main():
         wb.save(out)
         print(f"(tracker was locked — open in Excel? — saved this run to {out} instead)")
     if llm.cost_note(): print(llm.cost_note())
-    print(f"\n{added} rows appended -> {out}. Apply with: python run.py --tracker {args.tracker} --company <name>")
+    print(f"\n{added} rows appended -> {out}. Apply with: python run.py{f' --person {args.person}' if args.person else ''} --tracker {args.tracker} --company <name>")
 
 if __name__ == "__main__":
     asyncio.run(main())
