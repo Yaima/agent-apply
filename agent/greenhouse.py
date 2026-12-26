@@ -1,6 +1,7 @@
 """Greenhouse publishes each posting's application form: every question, whether it is
 required, and its exact options. Read it, and attach it to the fields found on the page.
 https://docs.greenhouse.io/job-board.html (public, no key; it cannot submit applications)"""
+import html as html_lib
 import re
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -80,19 +81,20 @@ def parse(job):
     return out
 
 async def fetch_form(urls, html="", client=None):
-    """(questions, job location), or ([], "") when they can't be read (labels then decide)."""
+    """(questions, job location, posting text), or ([], "", "") when they can't be read (labels then decide)."""
     found = posting(urls, html)
-    if not found: return [], ""
+    if not found: return [], "", ""
     url = f"{API}/{quote(found[0], safe='')}/jobs/{found[1]}?questions=true"
     try:
         if client: r = await client.get(url, timeout=12)
         else:
             async with httpx.AsyncClient() as c: r = await c.get(url, timeout=12)
-        if r.status_code != 200: return [], ""
+        if r.status_code != 200: return [], "", ""
         job = r.json()
-        return parse(job), (job.get("location") or {}).get("name") or ""
+        text = re.sub(r"<[^>]+>", " ", html_lib.unescape(job.get("content") or ""))   # escaped HTML
+        return parse(job), (job.get("location") or {}).get("name") or "", " ".join(html_lib.unescape(text).split())
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-        return [], ""
+        return [], "", ""
 
 def _same(label):
     label = re.sub(r"\(\s*(optional|required)\s*\)|[*✱]", " ", label.lower())

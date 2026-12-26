@@ -39,6 +39,15 @@ class TestReplies(WithClaude):
             r = llm.answer_question("Q?", "text", [], {"candidate": {"resume_path": f.name}}, {})
         self.assertEqual((r["answer"], r["quotes"]), ("Yes", ["Led the “Atlas” redesign"]))
 
+    def test_draft_needs_something_about_the_candidate(self):
+        profile = {"work": {"background_summary": "Designs billing tools"}}
+        job = {"company": "Acme"}
+        self.use(json.dumps({"draft": "I design billing tools.", "about_you": ["Designs billing tools"], "about_job": ["our billing team", "not there"]}))
+        self.assertEqual(llm.draft_answer("Why us?", profile, job, "Join our billing team"),
+                         {"draft": "I design billing tools.", "quotes": ["Designs billing tools", "our billing team"]})
+        self.use(json.dumps({"draft": "I love billing.", "about_you": [], "about_job": ["our billing team"]}))
+        self.assertIsNone(llm.draft_answer("Why us?", profile, job, "Join our billing team")["draft"])
+
     def test_refused_cut_off_or_mismatched_reply_is_not_an_answer(self):
         for stop in ("refusal", "max_tokens", "schema_enforcement_failed"):
             self.use('{"answer": "Yes", "confidence": 0.95, "reason": "r"}', stop)

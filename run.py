@@ -190,6 +190,7 @@ async def main():
                         try:
                             # open the ROLE page, not the bare form — you click "Apply now" in your own session
                             await page.goto(role_url, wait_until="domcontentloaded", timeout=45000)
+                            posting = await page.evaluate("document.body.innerText")
                             tag = "reCAPTCHA v3 — " if v3 else ""
                             print(f"row {r:>3} {company} — ASSIST ({tag}log in, click Apply, navigate to the form).")
                             while True:
@@ -198,8 +199,11 @@ async def main():
                                 if cmd == "f":
                                     from agent.forms import common as _c
                                     flds = await _c.discover(page)
-                                    fl, un, _ = await flow.fill_fields(page, flds, profile, {"company": company, "role": role, "location": tr.location(r)})
+                                    drafts = {}
+                                    fl, un, _ = await flow.fill_fields(page, flds, profile, {"company": company, "role": role, "location": tr.location(r),
+                                                                                              "posting": posting}, drafts=drafts)
                                     print(f"     filled {len(fl)} field(s); needs you: {[l for l,_ in un] or 'none'}")
+                                    for q, d in drafts.items(): print(f"\n     Draft to rewrite for: {q}\n{d['draft']}\n")
                                 elif cmd == "d":
                                     tr.mark_applied(r, "assisted manual submit"); break
                                 elif cmd == "s":

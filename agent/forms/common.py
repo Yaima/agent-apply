@@ -69,6 +69,13 @@ SENSITIVE = [
 ESSAY_RX = re.compile(r"^(please )?(tell us|share|explain|walk us|why\b|describe (a|an|how|the|your (experience|approach|role)))|"
                       r"\bexperience (with|in|of|managing|leading|working)\b|\bfavou?rite\b", re.I)
 
+INTEREST_RX = re.compile(r"\bwhy\b.*\b(you|us|join|work|role|company|interested)\b|\b(interests?|excites?|motivates?|draws?|drew) you\b|"
+                         r"\binterested in (this|the|our|working|joining)\b", re.I)
+
+def wants_essay(f):
+    """A question to answer in the candidate's own words, not with a fact."""
+    return not f.options and (f.kind == "textarea" or f.kind == "text" and bool(ESSAY_RX.search(f.ask) or INTEREST_RX.search(f.ask)))
+
 # Greenhouse's fixed field names say what is being asked without reading the label.
 KEYS = {"first_name": "candidate.first_name", "last_name": "candidate.last_name", "email": "candidate.email",
         "phone": "candidate.phone", "location": "candidate.location"}
@@ -130,9 +137,11 @@ def _work_answer(path, asked, profile):
     found = [get(profile, path) if c == HOME else other.get(c, {}).get(key) for c in asked]
     return found[0] if found and all(v == found[0] for v in found) else None
 
-def _custom_answer(lab, profile, about=None):
+def _custom_answer(lab, profile, company, about=None):
     """The candidate's own answer to this question. `about` = countries it must have been written for."""
-    for entry in (get(profile, "answers.custom") or []):
+    entries = get(profile, "answers.custom") or []
+    for entry in sorted(entries, key=lambda e: not e.get("company")):   # an answer for this company beats a general one
+        if entry.get("company") and str(entry["company"]).strip().lower() != str(company or "").strip().lower(): continue
         if about is not None and not (about and about <= countries(entry.get("match", ""))): continue
         try:
             hit = re.search(entry.get("match", ""), lab, re.I)
@@ -145,11 +154,11 @@ def map_field(f: Field, profile: dict, job: dict = None):
     """Returns (value, source) or (None, None).
     source: 'profile'|'custom'|'sensitive'|'decline'|'consent'|
     'sensitive-missing'|'consent-missing'|'file-missing'."""
-    lab = f.ask.lower()
+    lab, company = f.ask.lower(), (job or {}).get("company")
     texts = [t for t, _ in f.options]
     consent, essay = CONSENT_RX.search(lab), ESSAY_RX.search(lab)
     if f.kind != "file" and PERSONAL_CONSENT_RX.search(lab):
-        custom = _custom_answer(lab, profile)
+        custom = _custom_answer(lab, profile, company)
         return (custom, "profile") if custom is not None else (None, "consent-missing")
     path = SENSITIVE_KEYS.get(f.key)
     if path: consent = essay = None      # a standard question, whatever its label looks like
@@ -168,7 +177,7 @@ def map_field(f: Field, profile: dict, job: dict = None):
             if asked != {HOME}: about = asked
             v = None if v is None and asked == {HOME} else _work_answer(path, asked, profile)
         if v is None:
-            custom = _custom_answer(lab, profile, about)
+            custom = _custom_answer(lab, profile, company, about)
             if custom is not None: return (custom, "profile")
             i = match_decline(texts)
             if i is not None: return (texts[i], "decline")
@@ -189,7 +198,7 @@ def map_field(f: Field, profile: dict, job: dict = None):
         if any(h.lower() == lab.strip().lower() for h in hh):
             return ("Yes", "profile")
         return (None, None)
-    custom = _custom_answer(lab, profile)
+    custom = _custom_answer(lab, profile, company)
     if custom is not None: return (custom, "custom")
     if f.kind == "file":
         lab = f.key.replace("_", " ") if f.key in ("resume", "cover_letter") else lab

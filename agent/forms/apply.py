@@ -46,7 +46,9 @@ async def goto_application(page, url, ats, job):
     await page.goto(url, wait_until="domcontentloaded", timeout=45000)
     for _ in range(3):                    # career pages often draw their headings late
         await page.wait_for_timeout(2500)
-        if await _is_this_job(page, job): break
+        if await _is_this_job(page, job):
+            job["posting"] = await page.evaluate("document.body.innerText")
+            break
     else:
         return False
     if _is_form(await common.discover(page)): return True
@@ -82,10 +84,13 @@ async def _needs_answer(f):
     if f.kind != "file" and not await f.handle.is_visible(): return False
     return not await f.handle.input_value()
 
-async def fill_fields(page, fields, profile, job, upload=True, answers=None):
+async def fill_fields(page, fields, profile, job, upload=True, answers=None, drafts=None):
     """Returns (filled, unmapped, lowest LLM confidence). unmapped = fields left for a person.
     upload=False attaches no files: sites can receive a file as soon as it is chosen.
-    answers: a list to add an entry to for each question, for the review sheet."""
+    answers: a list to add an entry to for each question, for the review sheet.
+    drafts: a dict that receives question -> draft for essay questions, which are never filled in."""
+    posting, job = job.get("posting", ""), {k: v for k, v in job.items() if k != "posting"}
+    drafts = {} if drafts is None else drafts
     answers = [] if answers is None else answers
     secret = common.get(profile, "candidate.portfolio_password")
     def record(f, answer, source, quotes=()):
@@ -140,6 +145,11 @@ async def fill_fields(page, fields, profile, job, upload=True, answers=None):
         if value is None and source is None and f.required:
             if f.multi:
                 unmapped.append((f.ask, "needs human: choose all that apply")); continue
+            if common.wants_essay(f):
+                r = llm.draft_answer(f.ask, profile, job, posting)
+                if r["draft"]: drafts[f.ask] = r
+                unmapped.append((f.ask, r.get("reason") or "needs human: rewrite the draft in your own words"))
+                continue
             r = llm.answer_question(f.ask, f.kind, f.options, profile, job)
             if r.get("answer") and r.get("confidence", 0) >= profile["policy"]["min_confidence"]:
                 value, source, min_conf, quotes = r["answer"], "llm", min(min_conf, r["confidence"]), r.get("quotes", ())
@@ -164,7 +174,7 @@ async def fill_fields(page, fields, profile, job, upload=True, answers=None):
             if f.required:
                 unmapped.append((f.ask, f"fill-error: {str(e)[:200]}"))
             else: record(f, "", "blank")
-    answers += [{"question": q, "answer": why, "source": "you"} for q, why in unmapped]
+    answers += [{"question": q, "answer": why, "source": "you", **drafts.get(q, {})} for q, why in unmapped]
     return filled, unmapped, min_conf
 
 # Confirmation must be new: wording that was already on the page before the click only counts
@@ -179,6 +189,7 @@ _CONFIRMED = """([rx, before]) => {
 }"""
 # True when the browser itself would block the submit because a required field is empty or invalid.
 _BLOCKED = "b => !!b.form && !b.form.noValidate && !b.formNoValidate && !b.form.checkValidity()"
+_TYPED = "() => [...document.querySelectorAll('textarea, input')].map(e => e.value || '')"
 _CAPTCHA_SOLVED = """() => [...document.querySelectorAll('[name=g-recaptcha-response],[name=h-captcha-response]')].some(e => e.value)"""
 
 FRAME = 'iframe[src*="greenhouse"], iframe[src*="ashbyhq"], iframe#grnhse_iframe[src]'
@@ -191,6 +202,7 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
     """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped).
     get_form(urls, html) reads a Greenhouse posting's published questions and location; without it, labels decide.
     answers: a list that receives an entry for each question, for the review sheet."""
+    job, drafts = dict(job), {}
     if not await goto_application(page, url, ats, job):
         await page.screenshot(path=screenshot_path, full_page=True)
         return {"status": "exception", "reason": "different-page",
@@ -219,8 +231,8 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
         if not _is_form(fields):
             await page.screenshot(path=screenshot_path, full_page=True)
             return {"status": "exception", "reason": "no-application-form", "detail": f"{len(fields)} fields found at {page.url}"}
-    questions, location = await get_form([page.url, url], await page.content()) if get_form and ats == "greenhouse" else ([], "")
-    job = {**job, "location": location or job.get("location") or ""}
+    questions, location, description = await get_form([page.url, url], await page.content()) if get_form and ats == "greenhouse" else ([], "", "")
+    job |= {"location": location or job.get("location") or "", "posting": description or job.get("posting", "")}
     # attach files only when this run can go on to submit the form
     upload = live and review_pause is not None and (ats not in INVISIBLE_CAPTCHA_ATS or allow_flagged)
     has_definition = bool(questions)
@@ -233,7 +245,7 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
             fields, missing = greenhouse.attach(fields, questions, common.checkbox_group)
             done = {f.key for f in fields}
             questions = [q for q in questions if q.name not in done]
-        done = await fill_fields(page, fields, profile, job, upload, answers)
+        done = await fill_fields(page, fields, profile, job, upload, answers, drafts)
         filled += done[0]; unmapped += done[1]; min_conf = min(min_conf, done[2])
         fields = await common.discover(page)
     if answers is not None:
@@ -271,6 +283,9 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
                         "detail": "submitted by hand; confirmation text detected"}
             return {"status": "exception", "reason": "no-confirmation-after-submit", "detail": page.url,
                     "filled": filled, "unmapped": unmapped}
+        entered = {" ".join(v.split()) for v in await page.evaluate(_TYPED)}
+        todo = [f"rewrite the draft in your own words: {q}" for q, d in drafts.items() if " ".join(d["draft"].split()) in entered]
+        if todo: continue
         if not await btn.evaluate(_BLOCKED): break
         todo = ["the form still has an empty or invalid required field"]
     # CAPTCHA comes after the review because a solved one expires within minutes.

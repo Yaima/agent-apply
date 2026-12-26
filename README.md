@@ -162,6 +162,17 @@ An answer Claude wrote is used only when it quotes your profile or résumé, and
 the quote is really there. The sheet shows the quote, because a real quote can still be the wrong
 one for the question. Otherwise the question is left for you.
 
+## Drafts for essay questions
+For required questions like "Why do you want to join us?", Claude writes a draft from your résumé,
+profile and the job posting. The draft appears in the review sheet with the passages it relied on
+(in `--assist`, in the terminal). It is never typed into the form, and a live run won't submit a
+form that contains it unchanged. To use your version again, save it under `answers.custom`; add
+`company:` to use an answer for one company only:
+
+    - company: Figma
+      match: why do you want to join
+      answer: "Your own words"
+
 ## Assist mode — companies that need a human anyway
     python run.py --tracker YourTracker.xlsx --assist --headed
 Rows on Workday, Google Careers, Apple, and custom portals open in the visible
@@ -214,6 +225,7 @@ prints how many requests it made and roughly what they cost. Anthropic keeps req
 Without an API key nothing is sent. With one:
 - Answers to questions your profile doesn't cover send the `candidate`, `work` and `answers` sections,
   your résumé's text, and the company, role, location, posting link and question.
+- Drafts for essay questions send the same, plus the job posting's text.
 - Role matching sends `candidate`, `work` and `search`, your résumé PDF, and the job titles and locations.
 
 `eeoc`, `policy`, the portfolio password and file paths are never sent, unless you typed them into another section.
