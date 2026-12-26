@@ -1,5 +1,6 @@
 """LLM helpers degrade gracefully with no API key, and JSON parsing fails closed."""
-import os, unittest
+import json, os, tempfile, unittest
+from types import SimpleNamespace
 from unittest import mock
 from agent import llm
 
@@ -38,6 +39,42 @@ class TestNoKeyFallback(unittest.TestCase):
         brief = llm.candidate_brief({"search": {"roles": ["designer"]}, "candidate": {}})
         self.assertIsInstance(brief, str)
         self.assertIn("designer", brief)
+
+
+class TestLoadEnv(unittest.TestCase):
+    def load(self, shell):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, shell):
+            if not shell: os.environ.pop("ANTHROPIC_API_KEY", None)
+            path = os.path.join(d, ".env")
+            with open(path, "w") as f: f.write("ANTHROPIC_API_KEY=from-file\n")
+            llm.load_env(path)
+            return os.environ.get("ANTHROPIC_API_KEY")
+
+    def test_reads_key_from_file(self):
+        self.assertEqual(self.load({}), "from-file")
+
+    def test_shell_value_wins(self):
+        self.assertEqual(self.load({"ANTHROPIC_API_KEY": "from-shell"}), "from-shell")
+
+
+class TestWhatIsSent(unittest.TestCase):
+    def test_portfolio_password_is_never_sent(self):
+        sent = []
+
+        def create(**kw):
+            sent.append(json.dumps(kw, default=str))
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"answer": "x", "confidence": 1}')])
+        client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        profile = {"candidate": {"first_name": "Sam", "portfolio_password": "hunter2", "resume_path": "resume/sam.pdf"}}
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}), mock.patch.object(llm, "_client", client), \
+                mock.patch.object(llm, "_brief", None):
+            llm.answer_question("Why us?", "textarea", [], profile, {})
+            llm.candidate_brief(profile)
+        self.assertEqual(len(sent), 2)
+        for body in sent:
+            self.assertIn("Sam", body)
+            self.assertNotIn("hunter2", body)
+            self.assertNotIn("sam.pdf", body)
 
 
 if __name__ == "__main__":
