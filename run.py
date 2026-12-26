@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx, yaml
 from playwright.async_api import async_playwright
 from agent.ats import classify, AUTOMATABLE, RECAPTCHA_V3, rewrite
-from agent import greenhouse, llm
+from agent import ashby, greenhouse, llm
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
@@ -44,6 +44,8 @@ def liveness(client, url):
             return ("live", r, "") if r.status_code < 400 else (f"http-{r.status_code}", r, "still listed by Greenhouse")
         if why: return "closed", r, why
         if r.status_code >= 400: return f"http-{r.status_code}", r, ""
+        if ashby.is_gone(client, str(r.url)) or ashby.is_gone(client, url):
+            return "closed", r, "it is not on the company's public Ashby job list"
         return "live", r, ""
     except Exception as e:
         return f"unreachable:{type(e).__name__}", None, ""

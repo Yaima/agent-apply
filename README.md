@@ -22,6 +22,7 @@ agent/forms/      snapshot.js/retag.js discover form fields; common.py maps fiel
                   your answer, or none; apply.py runs the fill+submit flow
 agent/llm.py      Claude helpers: résumé-aware role ranking + free-text answers,
                   key-gated with graceful keyword fallback
+agent/ashby.py    checks whether a posting is still on a company's public Ashby job list
 agent/greenhouse.py  reads the application form Greenhouse publishes for a posting and
                   ties its questions to the fields on the page
 agent/tracker.py  the .xlsx read/write, status marks, and backups/

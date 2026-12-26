@@ -1,5 +1,6 @@
 """liveness(): conservative closed-detection — must not false-flag live roles as closed."""
 import unittest
+from agent import ashby
 from run import liveness
 
 
@@ -82,6 +83,34 @@ class TestGreenhouseHasTheLastWord(unittest.TestCase):
     def test_unlisted_job_follows_the_page(self):
         self.assertEqual(self.check(404, False), "closed")
         self.assertEqual(self.check(200, False), "live")
+
+
+class TestAshby(unittest.TestCase):
+    OPEN, GONE = "8fb1615c-34bf-47c4-a1d1-b7b2f836bbd3", "00000000-0000-4000-8000-000000000000"
+
+    def setUp(self):
+        ashby._listed.clear(); self.addCleanup(ashby._listed.clear)
+        self.reads = 0
+
+    def check(self, job, status=200, jobs=None, path=""):
+        jobs = [{"id": self.OPEN}] if jobs is None else jobs
+
+        class Client:
+            def get(_, url, **kw):
+                if "api.ashbyhq.com" not in url: return FakeResp(200, url, "<div id=root></div>")
+                self.reads += 1
+                r = FakeResp(status, url); r.json = lambda: {"jobs": jobs}
+                return r
+        return liveness(Client(), f"https://jobs.ashbyhq.com/acme/{job}{path}")[0]
+
+    def test_listed_and_unlisted_postings(self):
+        self.assertEqual(self.check(self.OPEN), "live")
+        self.assertEqual(self.check(self.GONE, path="/application?utm=x"), "closed")
+        self.assertEqual(self.reads, 1)      # one read per company
+
+    def test_unreadable_or_empty_list_proves_nothing(self):
+        self.assertEqual(self.check(self.GONE, status=404), "live")
+        self.assertEqual(self.check(self.GONE, jobs=[]), "live")
 
 
 if __name__ == "__main__":
