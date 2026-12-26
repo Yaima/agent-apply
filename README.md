@@ -53,7 +53,9 @@ Rows with anything in `Applied?` are never re-attempted.
 ## Setup
     pip install -r requirements.txt
     python -m playwright install chromium
-    export ANTHROPIC_API_KEY=...        # résumé-aware matching (--match llm), --near, free-text answers
+    cp .env.example .env                # then add ANTHROPIC_API_KEY: résumé-aware matching, --near, free-text answers
+
+`.env` is read from the project folder. A key already set in your shell takes priority.
 
 Copy `profile.example.yaml` → `profile.yaml` and fill it in. Hard rules the agent
 enforces, in your favor:

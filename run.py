@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx, yaml
 from playwright.async_api import async_playwright
 from agent.ats import classify, AUTOMATABLE, RECAPTCHA_V3, rewrite
+from agent import llm
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
@@ -50,6 +51,7 @@ async def main():
     ap.add_argument("--mark", default=None, metavar="STATUS", help="manually set status on selected rows (use with --rows/--company): applied | closed | skip | <free text>; no browser")
     ap.add_argument("--note", default=None, help="optional note stored with --mark applied (e.g. confirmation #)")
     args = ap.parse_args()
+    llm.load_env()
 
     if not args.tracker:
         opts = sorted(p.name for p in Path(".").glob("*.xlsx") if not p.name.endswith("_updated.xlsx"))

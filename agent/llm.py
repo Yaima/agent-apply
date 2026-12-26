@@ -7,6 +7,11 @@ MODEL = "claude-sonnet-4-6"
 _client = None
 _brief = None  # cached candidate brief for a discovery run
 
+def load_env(path=Path(__file__).resolve().parent.parent / ".env"):
+    """Read .env from the project folder. A variable already set in the shell wins."""
+    from dotenv import load_dotenv
+    load_dotenv(path)
+
 def available() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY"))
 
@@ -17,12 +22,17 @@ def _cl():
         _client = anthropic.Anthropic()
     return _client
 
+def _candidate(profile: dict) -> dict:
+    """Candidate details that may go to the API: no passwords, no local file paths."""
+    return {k: v for k, v in (profile.get("candidate") or {}).items()
+            if "path" not in k and "password" not in k}
+
 def answer_question(question: str, kind: str, options: list, profile: dict, job: dict):
     """Returns dict {answer, confidence, reason}. Never invents facts not in profile."""
     if not available():
         return {"answer": None, "confidence": 0.0, "reason": "no API key"}
     ctx = {
-        "candidate": {k: v for k, v in profile.get("candidate", {}).items() if "path" not in k},
+        "candidate": _candidate(profile),
         "work": profile.get("work", {}),
         "canned_answers": profile.get("answers", {}),
         "job": job,
@@ -61,7 +71,7 @@ def candidate_brief(profile: dict) -> str:
     if _brief is not None:
         return _brief
     ctx = {"search": profile.get("search", {}), "work": profile.get("work", {}),
-           "candidate": {k: v for k, v in profile.get("candidate", {}).items() if "path" not in k}}
+           "candidate": _candidate(profile)}
     if not available():
         _brief = json.dumps(ctx, default=str); return _brief
     resume_path = (profile.get("candidate", {}) or {}).get("resume_path")

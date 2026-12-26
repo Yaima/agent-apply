@@ -9,17 +9,11 @@ import argparse, asyncio, json, re
 import httpx, yaml
 from pathlib import Path
 from datetime import date
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, unquote, urlparse
 from openpyxl import load_workbook
 from agent.tracker import backup
 from agent.ats import RECAPTCHA_V3
 
-KNOWN = {  # proven board tokens; anything else is auto-slugged and probed
- "greenhouse": ["figma","anthropic","gusto","mercury","gleanwork","stripe","coinbase","databricks","lyft",
-   "discord","affirm","roblox","pinterest","vercel","sonyinteractiveentertainmentglobal","brex","duolingo",
-   "instacart","gitlab"],
- "ashby": ["openai","ramp","linear","notion","elevenlabs","sierra","perplexity"],
-}
 ALIAS = {"sony":"sonyinteractiveentertainmentglobal","playstation":"sonyinteractiveentertainmentglobal","glean":"gleanwork"}
 
 # Company-owned career sites with no public board API. Some serve real HTML we can read
@@ -137,9 +131,38 @@ async def resolve_workday(client, tenant):
                 return host, site
     return None
 
+def board_from_url(url):
+    """(ats, board token) from a Greenhouse, Lever or Ashby board or posting URL, else (None, None).
+    The token is kept exactly as written: "acme-corp" and "acmecorp" are different boards."""
+    p = urlparse(url if "//" in url else f"https://{url}")
+    host = (p.hostname or "").lower()
+    first = next((unquote(s) for s in p.path.split("/") if s), None)
+    if host.endswith("greenhouse.io"):
+        if first == "embed":              # embed/job_board?for=acme and embed/job_app?for=acme
+            first = (parse_qs(p.query).get("for") or [None])[0]
+        return ("greenhouse", first) if first else (None, None)
+    if host == "jobs.lever.co": return ("lever", first) if first else (None, None)
+    if host == "jobs.ashbyhq.com": return ("ashby", first) if first else (None, None)
+    return None, None
+
+async def fetch_board(client, ats, token):
+    """All open roles on one public board: [(title, location, url, salary), ...]. Empty if none."""
+    tok = quote(token, safe="")
+    if ats == "greenhouse":
+        r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{tok}/jobs", timeout=12)
+        if r.status_code != 200: return []
+        return [(j["title"], (j.get("location") or {}).get("name", ""), j["absolute_url"], "") for j in r.json().get("jobs") or []]
+    if ats == "ashby":
+        r = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{tok}?includeCompensation=true", timeout=12)
+        if r.status_code != 200: return []
+        return [(j["title"], j.get("location", ""), j.get("jobUrl") or j.get("applyUrl", ""),
+                 (j.get("compensation") or {}).get("compensationTierSummary") or "") for j in r.json().get("jobs") or []]
+    r = await client.get(f"https://api.lever.co/v0/postings/{tok}?mode=json", timeout=12)
+    if r.status_code != 200: return []
+    return [(j["text"], (j.get("categories") or {}).get("location", ""), j.get("hostedUrl", ""), "") for j in r.json() or []]
+
 async def fetch_from_url(client, careers_url, query, location, max_pages):
     """Reliable universal path: detect the ATS from a pasted careers URL and pull all roles."""
-    from urllib.parse import urlparse
     p = urlparse(careers_url)
     host = p.netloc
     if "myworkdayjobs.com" in host:
@@ -153,35 +176,23 @@ async def fetch_from_url(client, careers_url, query, location, max_pages):
         return await fetch_apple(client, query, location, max_pages)
     if "google.com" in host and "careers" in p.path:
         return await fetch_google(client, query, location, max_pages)
-    for ats, tok_rx in (("greenhouse", r"greenhouse\.io/(?:embed/job_board\?for=|[^/]*/?)?([a-z0-9]+)"),
-                        ("lever", r"jobs\.lever\.co/([a-z0-9\-]+)"),
-                        ("ashby", r"ashbyhq\.com/([a-z0-9\-]+)")):
-        m = re.search(tok_rx, careers_url, re.I)
-        if m:
-            return await probe(client, m.group(1))
+    ats, token = board_from_url(careers_url)
+    if token:
+        try:
+            jobs = await fetch_board(client, ats, token)
+        except (httpx.HTTPError, ValueError):
+            jobs = []
+        if jobs: return ats, jobs
     return None, []
 
 CUSTOM = {"apple": fetch_apple, "google": fetch_google}
 
 async def probe(client, name):
     slug = ALIAS.get(name, re.sub(r"[^a-z0-9]", "", name.lower()))
-    candidates = [("greenhouse", s) for s in ([slug] if slug not in KNOWN["greenhouse"] else [slug])] \
-               + [("ashby", slug), ("lever", slug)]
-    for ats, tok in candidates:
+    for ats in ("greenhouse", "ashby", "lever"):
         try:
-            if ats == "greenhouse":
-                r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{tok}/jobs", timeout=12)
-                if r.status_code == 200 and r.json().get("jobs"):
-                    return ats, [(j["title"], j.get("location",{}).get("name",""), j["absolute_url"], "") for j in r.json()["jobs"]]
-            elif ats == "ashby":
-                r = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{tok}?includeCompensation=true", timeout=12)
-                if r.status_code == 200 and r.json().get("jobs"):
-                    return ats, [(j["title"], j.get("location",""), j.get("jobUrl") or j.get("applyUrl",""),
-                                  (j.get("compensation") or {}).get("compensationTierSummary") or "") for j in r.json()["jobs"]]
-            else:
-                r = await client.get(f"https://api.lever.co/v0/postings/{tok}?mode=json", timeout=12)
-                if r.status_code == 200 and r.json():
-                    return ats, [(j["text"], (j.get("categories") or {}).get("location",""), j.get("hostedUrl",""), "") for j in r.json()]
+            jobs = await fetch_board(client, ats, slug)
+            if jobs: return ats, jobs
         except Exception:
             pass
     return None, []
@@ -203,6 +214,7 @@ async def main():
     ap.add_argument("--profile", default="profile.yaml")
     args = ap.parse_args()
     from agent import llm
+    llm.load_env()
     try:
         with open(args.profile) as f:
             prof = yaml.safe_load(f) or {}
@@ -318,7 +330,7 @@ async def main():
     async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0"}) as client:
         if args.careers_url:
             ats, jobs = await union(lambda q: fetch_from_url(client, args.careers_url, q, args.location, args.max_pages))
-            name = args.company_name or re.sub(r"^www\.|\..*$", "", args.careers_url.split("//")[-1].split("/")[0])
+            name = args.company_name or board_from_url(args.careers_url)[1] or re.sub(r"^www\.|\..*$", "", args.careers_url.split("//")[-1].split("/")[0])
             if not jobs:
                 print(f"{name}: couldn't read roles from {args.careers_url} — unsupported ATS, or pass a Workday cxs / board URL")
             else:

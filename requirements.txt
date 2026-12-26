@@ -3,3 +3,4 @@ httpx
 openpyxl
 anthropic
 pyyaml
+python-dotenv

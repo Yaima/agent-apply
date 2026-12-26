@@ -30,6 +30,8 @@ If you see "pip: command not found", run:  python3 -m ensurepip --upgrade  and r
    - Anything you leave as `null` will be answered "decline to self-identify" on
      forms, or skipped. The tool NEVER guesses demographics, salary, or visa status.
 4. Put your resume PDF in the `resume/` folder and set `resume_path` to its name.
+5. If you have an Anthropic API key, copy `.env.example`, rename the copy `.env`, and paste
+   the key after `ANTHROPIC_API_KEY=`.
 
 ## Starting from zero — no spreadsheet yet?
 You don't need one. Name a file that doesn't exist and list any companies you'd want —
