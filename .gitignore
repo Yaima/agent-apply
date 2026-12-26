@@ -11,6 +11,9 @@
 profile.yaml
 !profile.example.yaml
 
+# One folder per person (profile, résumé, tracker, logs)
+people/
+
 # Your trackers (personal job data) and Excel lock/temp files
 *.xlsx
 ~$*

@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx, yaml
 from playwright.async_api import async_playwright
 from agent.ats import classify, AUTOMATABLE, RECAPTCHA_V3, rewrite
-from agent import ashby, greenhouse, llm, referrals, review as sheet
+from agent import ashby, greenhouse, llm, person, referrals, review as sheet
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
@@ -61,6 +61,7 @@ def liveness(client, url):
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tracker", default=None)
+    ap.add_argument("--person", default=None, help="use people/<name>/ for the profile, résumé, tracker and logs")
     ap.add_argument("--profile", default="profile.yaml")
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--limit", type=int, default=None, help="open at most this many forms, whether or not they can be completed (default: policy.max_per_run)")
@@ -74,6 +75,7 @@ async def main():
     ap.add_argument("--mark", default=None, metavar="STATUS", help="manually set status on selected rows (use with --rows/--company): applied | closed | skip | <free text>; no browser")
     ap.add_argument("--note", default=None, help="optional note stored with --mark applied (e.g. confirmation #)")
     args = ap.parse_args()
+    if args.person: person.enter(args.person)
     llm.load_env()
 
     if not args.tracker:
@@ -91,7 +93,7 @@ async def main():
                 sys.exit("That wasn't one of the numbers listed. Run again and pick a number from the list.")
     if not Path(args.tracker).exists():
         near = sorted(p.name for p in Path(".").glob("*.xlsx"))
-        sys.exit(f"Can't find '{args.tracker}' in this folder.\nSpreadsheets that ARE here: {near or 'none'}\nTip: the file must sit in the same folder as run.py, and the name must match exactly.")
+        sys.exit(f"Can't find '{args.tracker}' in this folder.\nSpreadsheets that ARE here: {near or 'none'}\nTip: the file must sit in this folder, and the name must match exactly.")
     try:
         profile = yaml.safe_load(open(args.profile))
     except FileNotFoundError:

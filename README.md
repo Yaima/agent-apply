@@ -22,6 +22,7 @@ agent/forms/      snapshot.js/retag.js discover form fields; common.py maps fiel
                   your answer, or none; apply.py runs the fill+submit flow
 agent/llm.py      Claude helpers: résumé-aware role ranking + free-text answers,
                   key-gated with graceful keyword fallback
+agent/person.py   --person: one folder each for people who share the tool
 agent/referrals.py  people you know at a company, from your LinkedIn export or profile
 agent/review.py   the review sheet: every answer, its source, and what is left for you
 agent/ashby.py    checks whether a posting is still on a company's public Ashby job list
@@ -83,6 +84,17 @@ enforces, in your favor:
   the Exceptions tab; a page-text detector catches other companies' AI policies.
 - Dry-run is the default. `--live` refuses to start while the profile has TODOs,
   and `policy.max_per_run` caps the forms opened per invocation.
+
+## More than one person
+Give each person a folder with their own profile, résumé, tracker and logs:
+
+    mkdir -p people/sam/resume
+    cp profile.example.yaml people/sam/profile.yaml
+    python discover.py --person sam --tracker Sam.xlsx --companies "figma"
+    python run.py --person sam
+
+Paths in that profile and on the command line are relative to `people/sam/`. The API key in `.env`
+is shared. `people/` is gitignored. Without `--person`, the tool uses the project folder as before.
 
 ## Targeting & discovery
     python discover.py --tracker YourTracker.xlsx --companies "roblox, figma, sony, google, nvidia"
