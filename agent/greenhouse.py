@@ -79,18 +79,20 @@ def parse(job):
                             [str(o["label"]) for o in q.get("answer_options") or [] if o.get("label")]))
     return out
 
-async def fetch_questions(urls, html="", client=None):
-    """The posting's questions, or [] when they can't be read (the caller then relies on labels)."""
+async def fetch_form(urls, html="", client=None):
+    """(questions, job location), or ([], "") when they can't be read (labels then decide)."""
     found = posting(urls, html)
-    if not found: return []
+    if not found: return [], ""
     url = f"{API}/{quote(found[0], safe='')}/jobs/{found[1]}?questions=true"
     try:
         if client: r = await client.get(url, timeout=12)
         else:
             async with httpx.AsyncClient() as c: r = await c.get(url, timeout=12)
-        return parse(r.json()) if r.status_code == 200 else []
+        if r.status_code != 200: return [], ""
+        job = r.json()
+        return parse(job), (job.get("location") or {}).get("name") or ""
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-        return []
+        return [], ""
 
 def _same(label):
     label = re.sub(r"\(\s*(optional|required)\s*\)|[*✱]", " ", label.lower())

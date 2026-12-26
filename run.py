@@ -63,7 +63,7 @@ async def main():
     ap.add_argument("--tracker", default=None)
     ap.add_argument("--profile", default="profile.yaml")
     ap.add_argument("--live", action="store_true")
-    ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--limit", type=int, default=None, help="open at most this many forms, whether or not they can be completed (default: policy.max_per_run)")
     ap.add_argument("--rows", default=None, help="comma-separated Excel row numbers")
     ap.add_argument("--company", default=None, help="only rows whose Company matches (comma-separated, substring ok)")
     ap.add_argument("--headed", action="store_true")
@@ -123,7 +123,7 @@ async def main():
         wants = [c.strip().lower() for c in args.company.split(",")]
         rows = [r for r in rows if any(w in str(r[1]).lower() for w in wants)]
     limit = args.limit or profile["policy"]["max_per_run"]
-    done = 0
+    opened = 0
     ua = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
     if args.mark:                        # manual status set on selected rows, no browser
         if not (args.rows or args.company):
@@ -164,7 +164,7 @@ async def main():
         ctx.set_default_timeout(10000)
         with httpx.Client(headers=ua) as client:
             for r, company, role, url in rows:
-                if done >= limit: break
+                if opened >= limit: break
                 if any(re.search(pat, str(role) or "") for pat in profile["policy"].get("skip_title_patterns", [])):
                     tr.sh.cell(r, 13).value = "Skipped (title filter)"; tr.save()
                     print(f"row {r:>3} {company} — skipped by title filter"); continue
@@ -186,7 +186,7 @@ async def main():
                 v3 = ats in RECAPTCHA_V3             # invisible reCAPTCHA v3 (Ashby): never auto-submit
                 if (ats not in AUTOMATABLE or v3):
                     if args.assist and args.headed and ats != "linkedin":
-                        page = await ctx.new_page()
+                        page = await ctx.new_page(); opened += 1
                         try:
                             # open the ROLE page, not the bare form — you click "Apply now" in your own session
                             await page.goto(role_url, wait_until="domcontentloaded", timeout=45000)
@@ -198,10 +198,10 @@ async def main():
                                 if cmd == "f":
                                     from agent.forms import common as _c
                                     flds = await _c.discover(page)
-                                    fl, un, _ = await flow.fill_fields(page, flds, profile, {"company": company, "role": role})
+                                    fl, un, _ = await flow.fill_fields(page, flds, profile, {"company": company, "role": role, "location": tr.location(r)})
                                     print(f"     filled {len(fl)} field(s); needs you: {[l for l,_ in un] or 'none'}")
                                 elif cmd == "d":
-                                    tr.mark_applied(r, "assisted manual submit"); done += 1; break
+                                    tr.mark_applied(r, "assisted manual submit"); break
                                 elif cmd == "s":
                                     tr.mark_exception(r, company, role, url, f"manual-ats:{ats}", "skipped in assist"); break
                         finally:
@@ -212,7 +212,7 @@ async def main():
                                           "platform prohibits automation; apply by hand" if ats == "linkedin" else "")
                         print(f"row {r:>3} {company} — {ats} site, routed to Exceptions: {resp.url}"); continue
                     # else: v3 (Ashby) without --assist → fall through to automated fill-for-reference (never submits)
-                page = await ctx.new_page()
+                page = await ctx.new_page(); opened += 1
                 shot = f"logs/row{r}_{company.replace(' ','_')}.png"
                 async def pause(pg):
                     print(f"  >> CAPTCHA on {company}: click the checkbox in the browser window, then press Enter here.")
@@ -227,25 +227,25 @@ async def main():
                     return "skip" if ans.strip().lower() in ("s", "skip", "n") else "submit"
                 try:
                     res = await flow.run(page, str(resp.url), ats, profile,
-                                         {"company": company, "role": role, "url": role_url}, shot, live=args.live,
+                                         {"company": company, "role": role, "url": role_url, "location": tr.location(r)}, shot, live=args.live,
                                          pause_for_human=pause if (args.live and args.headed) else None,
                                          review_pause=review if (args.live and args.headed) else None,  # always: a human confirms every submit
                                          allow_flagged=args.allow_flagged,
-                                         get_questions=greenhouse.fetch_questions)
+                                         get_form=greenhouse.fetch_form)
                 except Exception as e:
                     res = {"status": "exception", "reason": "crash", "detail": repr(e)[:200]}
                 finally:
                     json.dump(res if 'res' in dir() else {}, open(shot.replace(".png", "_result.json"), "w"), default=str, indent=1)
                     await page.close()
                 if res["status"] == "submitted":
-                    tr.mark_applied(r, res.get("detail", "submitted")); done += 1
+                    tr.mark_applied(r, res.get("detail", "submitted"))
                 elif res["status"] == "dry-run-ok":
                     tr.mark_dryrun(r)
-                    print(f"row {r:>3} {company} — DRY RUN ok, {len(res['filled'])} fields, see {shot}"); done += 1
+                    print(f"row {r:>3} {company} — DRY RUN ok, {len(res['filled'])} fields, see {shot}")
                 elif res.get("reason") == "no-confirmation-after-submit":
                     # the button WAS clicked — never blind-retry; flag for the human to verify
                     tr.mark_needs_check(r, "submitted but no confirmation seen — verify by hand")
-                    print(f"row {r:>3} {company} — SUBMITTED but unconfirmed; flagged for your check"); done += 1
+                    print(f"row {r:>3} {company} — SUBMITTED but unconfirmed; flagged for your check")
                 else:
                     tr.mark_exception(r, company, role, url, res["reason"], res.get("detail", ""))
                     print(f"row {r:>3} {company} — exception: {res['reason']}")

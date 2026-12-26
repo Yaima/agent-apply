@@ -47,7 +47,7 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         wait = self.page.wait_for_timeout
         self.page.wait_for_timeout = lambda ms: wait(min(ms, 50))
 
-    async def fill(self, extra="", *, live=False, review=None, on_submit=DONE, after="", profile=None, ats="greenhouse", pause=None, questions=None):
+    async def fill(self, extra="", *, live=False, review=None, on_submit=DONE, after="", profile=None, ats="greenhouse", pause=None, questions=None, location="Austin, TX"):
         prof = copy.deepcopy(self.profile)
         for path, v in (profile or {}).items():
             section, key = path.split("."); prof[section][key] = v
@@ -62,11 +62,11 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         async def reviewer(page, todo):
             self.todo.append(list(todo))
             return await review(page, todo) if review else "submit"
-        async def get_questions(urls, html): return questions
-        return await flow.run(self.page, "https://jobs.test/1", ats, prof, {"company": "T", "role": "R"},
+        async def get_form(urls, html): return questions, location
+        return await flow.run(self.page, "https://jobs.test/1", ats, prof, {"company": "T", "role": "R", "location": location},
                               os.path.join(self.dir.name, "s.png"), live=live, confirm_timeout=1500,
                               review_pause=reviewer if live else None, pause_for_human=pause,
-                              get_questions=get_questions if questions else None)
+                              get_form=get_form if questions else None)
 
     async def value(self, css="#q"):
         return await self.page.locator(css).input_value()
@@ -204,9 +204,41 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.page.evaluate("cover_letter.files.length"), 0)
 
     async def test_attach_button_label_uses_its_section(self):
-        r = await self.fill("<div><p>Cover Letter</p><div><label for=c>Attach</label><input type=file id=c></div></div>")
+        seen = []
+        async def review(page, todo): seen.append(await page.evaluate("[r.files.length, c.files.length]")); return "skip"
+        await self.fill("<div><p>Cover Letter</p><div><label for=c>Attach</label><input type=file id=c></div></div>", live=True, review=review)
+        self.assertEqual(seen, [[1, 0]])
+
+    async def test_dry_run_attaches_no_file(self):
+        r = await self.fill()
         self.assertEqual(r["status"], "dry-run-ok")
-        self.assertEqual(await self.page.evaluate("[r.files.length, c.files.length]"), [1, 0])
+        self.assertEqual(await self.page.evaluate("r.files.length"), 0)
+        self.assertIn("not attached in this run: resume.pdf", [how for _, how in r["filled"]])
+
+    # --- left for the person ---
+    async def test_single_choice_race_with_two_stored_values_is_left_blank(self):
+        for html in (combobox("Race *", "Hispanic or Latino", "White"), select("Race *", "Hispanic or Latino", "White")):
+            r = await self.fill(html, profile={"eeoc.race_ethnicity": ["Hispanic or Latino", "White"]})
+            self.assertEqual((r["reason"], await self.value()), ("required-fields-unresolved", ""))
+
+    async def test_demographic_consent_box_is_not_ticked(self):
+        r = await self.fill("<div><input type=checkbox id=q><label for=q>I consent to the processing of my demographic survey answers</label></div>")
+        self.assertEqual(r["reason"], "required-fields-unresolved")
+        self.assertFalse(await self.page.locator("#q").is_checked())
+
+    # --- a saved sentence on a Yes/No question ---
+    async def test_saved_sentence_picks_yes(self):
+        q = select("Are you willing to relocate to the Bay Area? *", "Yes", "No")
+        r = await self.fill(q, profile={"answers.custom": [{"match": "relocate", "answer": "Yes. I live nearby and can commute."}]})
+        self.assertEqual((r["status"], await self.value()), ("dry-run-ok", "Yes"))
+
+    async def test_saved_sentence_without_yes_or_no_asks_claude_which_option_it_means(self):
+        q = select("Are you willing to relocate to the Bay Area? *", "Yes", "No")
+        saved = {"answers.custom": [{"match": "relocate", "answer": "I live nearby and can commute."}]}
+        for confidence, want in ((0.95, ("dry-run-ok", "Yes")), (0.5, ("exception", ""))):
+            with mock.patch.object(flow.llm, "answer_question", return_value={"answer": "Yes", "confidence": confidence}):
+                r = await self.fill(q, profile=saved)
+            self.assertEqual((r["status"], await self.value()), want)
 
     # --- live runs ---
     async def test_person_completes_an_unresolved_field_then_submits(self):

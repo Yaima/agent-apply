@@ -39,6 +39,10 @@ class Tracker:
             if url and not applied:
                 yield r, self.sh.cell(r, 2).value, self.sh.cell(r, 3).value, str(url).strip()
 
+    def location(self, r):
+        """Where the job is, from the tracker's Address and City columns."""
+        return ", ".join(str(v) for v in (self.sh.cell(r, 6).value, self.sh.cell(r, 5).value) if v)
+
     def mark_applied(self, r: int, confirmation: str):
         self.sh.cell(r, COLS["status"]).value = "Applied (auto)"
         self.sh.cell(r, COLS["applied"]).value = "Yes"

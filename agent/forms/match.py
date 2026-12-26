@@ -65,7 +65,7 @@ def match_option(value, texts):
     if exact:
         return _only(exact, texts)
 
-    lead = re.match(r"\s*(yes|no)\s*(,|$)", want if want in ("yes", "no") else str(value), re.I)
+    lead = re.match(r"\s*(yes|no)\s*([,.;:!–—]|-\s|$)", want if want in ("yes", "no") else str(value), re.I)
     if lead:   # "No" may match "No, I do not ...", never "Not sure" or "None"
         return _only([i for i, t in enumerate(texts)
                       if _norm(t).split()[:1] == [lead.group(1).lower()]], texts)

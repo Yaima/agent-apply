@@ -28,7 +28,9 @@ work:
   years_experience: 0              # the number you want stated
   background_summary: "TODO one sentence about your specialty"
   work_authorization: null         # "Yes" if authorized to work in the US; null = route to you
-  requires_sponsorship: null       # true / false; null = route to you
+  requires_sponsorship: null       # true / false, for the US; null = route to you
+  other_countries: {}              # the two answers above for other countries; not listed = route to you, e.g.
+                                   #   Canada: {work_authorization: false, requires_sponsorship: true}
   salary_expectation: null         # "$XXX,000" or null to decline/leave blank
   start_in_days: 14                # "when can you start" = today + this many days, computed each run
   notice_period: null              # leave null to use start_in_days
@@ -70,6 +72,6 @@ search:                            # used by discover.py to find roles that fit 
 
 policy:
   min_confidence: 0.9              # below this, the AI routes the question to you instead of answering
-  max_per_run: 25                  # safety cap on submissions per run
+  max_per_run: 25                  # safety cap on forms opened per run
   human_only_companies: [Anthropic]   # never auto-applied; their policy asks for human-written applications
   skip_title_patterns: ["(?i)\\bcontract\\b"]      # roles to skip entirely

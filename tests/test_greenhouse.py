@@ -67,15 +67,16 @@ class TestFetch(unittest.IsolatedAsyncioTestCase):
             if isinstance(answer, Exception): raise answer
             return answer
         async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as c:
-            return await gh.fetch_questions(["https://boards.greenhouse.io/acme/jobs/123"], client=c)
+            return await gh.fetch_form(["https://boards.greenhouse.io/acme/jobs/123"], client=c)
 
     async def test_reads_the_posting(self):
-        self.assertEqual(len(await self.ask(httpx.Response(200, json=JOB))), 10)
+        questions, location = await self.ask(httpx.Response(200, json={**JOB, "location": {"name": "Berlin, Germany"}}))
+        self.assertEqual((len(questions), location), (10, "Berlin, Germany"))
         self.assertEqual(self.asked, ["https://boards-api.greenhouse.io/v1/boards/acme/jobs/123?questions=true"])
 
     async def test_any_failure_means_no_definition(self):
         for answer in (httpx.Response(404), httpx.Response(200, text="<html>"), httpx.Response(200, json=[]), httpx.ConnectError("offline")):
-            self.assertEqual(await self.ask(answer), [])
+            self.assertEqual(await self.ask(answer), ([], ""))
 
 
 class TestAttach(unittest.TestCase):

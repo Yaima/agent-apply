@@ -1,5 +1,5 @@
 """Generic application flow used for greenhouse/lever/ashby (rendered-DOM driven)."""
-import re
+import os, re
 from agent.forms import common
 from agent import greenhouse, llm
 
@@ -82,8 +82,9 @@ async def _needs_answer(f):
     if f.kind != "file" and not await f.handle.is_visible(): return False
     return not await f.handle.input_value()
 
-async def fill_fields(page, fields, profile, job):
-    """Returns (filled, unmapped, lowest LLM confidence). unmapped = required fields left for a person."""
+async def fill_fields(page, fields, profile, job, upload=True):
+    """Returns (filled, unmapped, lowest LLM confidence). unmapped = fields left for a person.
+    upload=False attaches no files: sites can receive a file as soon as it is chosen."""
     filled, unmapped, min_conf, seen = [], [], 1.0, set()
     for f in fields:
         if f.kind != "file" and not f.ask:
@@ -95,7 +96,7 @@ async def fill_fields(page, fields, profile, job):
                 unmapped.append((f.ask, "needs human: another field has the same label"))
             continue
         seen.add((f.ask, f.kind))
-        value, source = common.map_field(f, profile)
+        value, source = common.map_field(f, profile, job)
         async def with_retry(op):
             try:
                 return await op()
@@ -107,6 +108,12 @@ async def fill_fields(page, fields, profile, job):
         if source == "file-missing":
             if f.required:
                 unmapped.append((f.ask, "needs human: required file — check that candidate.resume_path / cover_letter_path points to an existing file"))
+            continue
+        if f.kind == "file" and value and not upload:
+            filled.append((f.ask, f"not attached in this run: {os.path.basename(str(value))}")); continue
+        if source == "consent-missing":
+            if f.required or "demographic" in f.ask.lower():   # needed once a demographic question is answered
+                unmapped.append((f.ask, "needs human: consent or a binding agreement"))
             continue
         if source == "sensitive-missing":
             chosen = None
@@ -134,7 +141,15 @@ async def fill_fields(page, fields, profile, job):
         if value is None:
             continue
         try:
-            await with_retry(lambda: common.fill_field(f, value, source))
+            try:
+                await with_retry(lambda: common.fill_field(f, value, source))
+            except common.NoOptionMatch:
+                # the candidate wrote a sentence and the form wants a choice: ask which option it means
+                if source != "custom" or not f.options or f.multi: raise
+                r = llm.answer_question(f.ask, f.kind, f.options, profile, job)
+                if not r.get("answer") or r.get("confidence", 0) < profile["policy"]["min_confidence"]: raise
+                value, source, min_conf = r["answer"], "llm", min(min_conf, r["confidence"])
+                await with_retry(lambda: common.fill_field(f, value, source))
             filled.append((f.ask, source))
         except Exception as e:
             if f.required:
@@ -161,9 +176,9 @@ def _is_form(fields):
     return any(f.kind == "file" or "email" in f.label.lower() for f in fields)
 
 async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_for_human=None, review_pause=None, allow_flagged=False, confirm_timeout=20000,
-              get_questions=None, form_timeout=8000):
+              get_form=None, form_timeout=8000):
     """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped).
-    get_questions(urls, html) reads a Greenhouse posting's published form; without it, labels decide."""
+    get_form(urls, html) reads a Greenhouse posting's published questions and location; without it, labels decide."""
     if not await goto_application(page, url, ats, job):
         await page.screenshot(path=screenshot_path, full_page=True)
         return {"status": "exception", "reason": "different-page",
@@ -192,7 +207,10 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
         if not _is_form(fields):
             await page.screenshot(path=screenshot_path, full_page=True)
             return {"status": "exception", "reason": "no-application-form", "detail": f"{len(fields)} fields found at {page.url}"}
-    questions = await get_questions([page.url, url], await page.content()) if get_questions and ats == "greenhouse" else []
+    questions, location = await get_form([page.url, url], await page.content()) if get_form and ats == "greenhouse" else ([], "")
+    job = {**job, "location": location or job.get("location") or ""}
+    # attach files only when this run can go on to submit the form
+    upload = live and review_pause is not None and (ats not in INVISIBLE_CAPTCHA_ATS or allow_flagged)
     has_definition = bool(questions)
     filled, unmapped, min_conf, missing, known = [], [], 1.0, [], set()
     for _ in range(3):   # an answer can reveal another question, e.g. Race after Hispanic/Latino = No
@@ -203,7 +221,7 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
             fields, missing = greenhouse.attach(fields, questions, common.checkbox_group)
             done = {f.key for f in fields}
             questions = [q for q in questions if q.name not in done]
-        done = await fill_fields(page, fields, profile, job)
+        done = await fill_fields(page, fields, profile, job, upload)
         filled += done[0]; unmapped += done[1]; min_conf = min(min_conf, done[2])
         fields = await common.discover(page)
     info = {"form_definition": has_definition, "not_found_on_page": missing}

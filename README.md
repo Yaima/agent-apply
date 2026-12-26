@@ -78,7 +78,7 @@ enforces, in your favor:
   their posted policy asks candidates not to use AI on applications) entirely to
   the Exceptions tab; a page-text detector catches other companies' AI policies.
 - Dry-run is the default. `--live` refuses to start while the profile has TODOs,
-  and `policy.max_per_run` caps submissions per invocation.
+  and `policy.max_per_run` caps the forms opened per invocation.
 
 ## Targeting & discovery
     python discover.py --tracker YourTracker.xlsx --companies "roblox, figma, sony, google, nvidia"
@@ -124,7 +124,7 @@ Discovered Google/Apple/Workday rows are tagged accordingly — applied by hand 
     python run.py --tracker YourTracker.xlsx --company roblox --live --headed
 
 ## Run
-    python run.py --tracker YourTracker.xlsx                       # dry run (fills, submits nothing)
+    python run.py --tracker YourTracker.xlsx                       # dry run (fills; attaches and submits nothing)
     python run.py --tracker YourTracker.xlsx --company google,roblox  # only these companies
     python run.py --tracker YourTracker.xlsx --rows 10-40,55       # specific rows/ranges
     python run.py --tracker YourTracker.xlsx --live --headed --limit 3   # pilot
@@ -190,9 +190,16 @@ LLM-answered text in `logs/*_result.json` before scaling up — it's your voice 
 out. And keep the human on the CAPTCHA click and the essay questions that deserve
 a person (some companies explicitly require it; respect that).
 
+## Work authorization by country
+`work_authorization` and `requires_sponsorship` are about the US. For a question about another
+country, or a job elsewhere, the tool uses `work.other_countries` and otherwise leaves the
+question for you. A job whose location it can't place is left for you too.
+
 ## Note on attestations
 Forms include "I certify this is accurate." The agent checks it because the
-candidate authorized the run — keep the candidate in the loop via screenshots and
+candidate authorized the run. It does not give consent (demographic data, background checks,
+text messages) or accept arbitration agreements: those are listed for you to decide,
+unless you wrote an answer for them under `answers.custom`. Keep the candidate in the loop via screenshots and
 the updated tracker so they always know what went out under their name.
 
 ## Privacy & publishing
