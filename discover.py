@@ -14,7 +14,7 @@ from typing import NamedTuple
 from urllib.parse import quote, unquote, urlparse
 from openpyxl import load_workbook
 from agent.tracker import backup, column
-from agent import greenhouse
+from agent import greenhouse, referrals
 from agent.ats import RECAPTCHA_V3
 
 ALIAS = {"sony":"sonyinteractiveentertainmentglobal","playstation":"sonyinteractiveentertainmentglobal","glean":"gleanwork"}
@@ -299,6 +299,7 @@ async def main():
         for col, w in {"B":18,"C":46,"F":22,"J":22,"K":60,"L":26,"M":22}.items():
             sh.column_dimensions[col].width = w
     posted_col = column(sh, "Posted")
+    people = referrals.load(prof)
     seen_urls, seen_ids = set(), set()       # full URLs + (company, job-id) — id scoped to company
     def is_dup(company, url):
         return url in seen_urls or (jobid(url) and (str(company).strip().lower(), jobid(url)) in seen_ids)
@@ -358,6 +359,7 @@ async def main():
 
     def append_jobs(name, ats, jobs):
         nonlocal added
+        known = referrals.describe(referrals.at(people, name))
         new = 0
         found = len(jobs)
         jobs = [j for j in jobs if not is_dup(name, j.url)]
@@ -374,7 +376,9 @@ async def main():
             sh.cell(r,17).value = (f"{ats.title()} (reCAPTCHA v3 — apply by hand)" if ats in RECAPTCHA_V3
                                    else f"{ats.title()} ({'site' if ats in CUSTOM else 'auto'})")
             sh.cell(r,posted_col).value = posted
+            if known: sh.cell(r, column(sh, "Referral")).value = known
             new += 1; added += 1
+        if new and known: print(f"{name}: you know someone there, so ask about a referral first: {known}")
         print(f"{name}: {found} open roles on {ats}, {new} new matching rows appended"
               + (f" ({len(jobs) - len(recent)} posted more than {max_age} days ago skipped)" if len(jobs) > len(recent) else ""))
 

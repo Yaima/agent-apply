@@ -74,6 +74,10 @@ search:                            # used by discover.py to find roles that fit 
   title_match: null                # advanced: a raw regex here overrides the lists above
   title_exclude: null
 
+referrals:                         # people who could refer you; stays on this computer
+  connections_csv: null            # LinkedIn's export: Settings > Data privacy > Get a copy of your data > Connections
+  people: []                       # or list them: [{name: Ana Ruiz, company: Figma, position: Designer}]
+
 policy:
   min_confidence: 0.9              # below this, the AI routes the question to you instead of answering
   max_per_run: 25                  # safety cap on forms opened per run

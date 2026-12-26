@@ -127,6 +127,12 @@ Then work it with assist mode (above) — you sign in, the tool types.
 New matching roles from the last 30 days get added to your spreadsheet, with the date posted and
 the pay when the company gives them. For older ones too, add `--max-age-days 0`.
 
+## Ask for a referral first
+Download your connections from LinkedIn (Settings > Data privacy > Get a copy of your data), put
+`Connections.csv` in this folder, and set `connections_csv: Connections.csv` under `referrals:` in
+your profile. The tool then tells you when you know someone at a company. Press r to set the job
+aside for a week while you ask.
+
 ## Where your data goes
 Your `profile.yaml`, `.env` key, trackers (`*.xlsx`), `resume/`, `logs/`, and `backups/` are
 git-ignored, so publishing this folder with git leaves them out. Copying or zipping the folder

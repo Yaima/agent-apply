@@ -5,6 +5,8 @@ from openpyxl import load_workbook
 
 COLS = {"status": 13, "applied": 14, "date": 15, "followup": 16}  # M,N,O,P (1-indexed)
 
+ASKING = "Asking for a referral"
+
 def backup(path, keep=10):
     """Copy the tracker into backups/ once per run, so editing it in place can't lose data.
     Keeps the newest `keep` snapshots. Returns the backup path, or None if the file is new."""
@@ -50,6 +52,25 @@ class Tracker:
 
     def is_closed(self, r):
         return self.sh.cell(r, COLS["status"]).value == "Posting closed"
+
+    def mark_referral(self, r, people):
+        """Note who could refer you, so it shows in the spreadsheet."""
+        self.sh.cell(r, column(self.sh, "Referral")).value = people
+        self.save()
+
+    def ask_referral(self, r):
+        self.sh.cell(r, COLS["status"]).value = f"{ASKING} {date.today().isoformat()}"
+        self.save()
+
+    def referral_wait(self, r, days=7):
+        """Days left before a row set aside for a referral comes back, or 0."""
+        status = str(self.sh.cell(r, COLS["status"]).value or "")
+        if not status.startswith(ASKING): return 0
+        try:
+            asked = date.fromisoformat(status.removeprefix(ASKING).strip())
+        except ValueError:
+            return 0
+        return max(0, days - (date.today() - asked).days)
 
     def location(self, r):
         """Where the job is, from the tracker's Address and City columns."""

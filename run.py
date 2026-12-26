@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx, yaml
 from playwright.async_api import async_playwright
 from agent.ats import classify, AUTOMATABLE, RECAPTCHA_V3, rewrite
-from agent import ashby, greenhouse, llm, review as sheet
+from agent import ashby, greenhouse, llm, referrals, review as sheet
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
@@ -129,6 +129,7 @@ async def main():
             rows = [r for r in rows if r not in closed]
     limit = args.limit or profile["policy"]["max_per_run"]
     opened, reviewed = 0, []
+    people = [] if args.check or args.mark else referrals.load(profile)
     ua = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
     if args.mark:                        # manual status set on selected rows, no browser
         if not (args.rows or args.company):
@@ -176,6 +177,8 @@ async def main():
                 if any(h.lower() in str(company).lower() for h in profile["policy"].get("human_only_companies", [])):
                     tr.mark_exception(r, company, role, url, "human-only", "company policy: application must be completed without AI assistance")
                     print(f"row {r:>3} {company} — human-only per policy, routed to Exceptions"); continue
+                if not args.rows and tr.referral_wait(r):
+                    print(f"row {r:>3} {company} — waiting on a referral, back in {tr.referral_wait(r)} day(s)"); continue
                 role_url = url                       # the human-facing posting ("Apply now" lives here)
                 url = rewrite(url)                   # mapped form/embed URL — for classify + automated fill
                 state, resp, why = liveness(client, url)
@@ -187,6 +190,15 @@ async def main():
                 if state != "live":
                     tr.mark_exception(r, company, role, url, "unreachable", f"{state} {why}".strip())
                     print(f"row {r:>3} {company} — couldn't open the posting ({state}) {why}".rstrip()); continue
+                known = referrals.at(people, company)
+                if known:
+                    tr.mark_referral(r, referrals.describe(known))
+                    print(f"row {r:>3} {company} — you know someone there: {referrals.describe(known)}")
+                    if args.headed and (args.live or args.assist):
+                        ans = await asyncio.get_event_loop().run_in_executor(
+                            None, lambda: input("     [Enter]=apply now   [r]=ask for a referral first (the row comes back in 7 days): "))
+                        if ans.strip().lower() in ("r", "referral"):
+                            tr.ask_referral(r); continue
                 ats = classify(url, resp.text if resp else "", str(resp.url) if resp else "")
                 v3 = ats in RECAPTCHA_V3             # invisible reCAPTCHA v3 (Ashby): never auto-submit
                 if (ats not in AUTOMATABLE or v3):
