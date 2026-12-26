@@ -38,7 +38,7 @@ class TestMapField(unittest.TestCase):
         self.assertEqual(map_field(mk("text", "Gender"), self.profile), ("Male", "sensitive"))
 
     def test_sensitive_bool_becomes_yes(self):
-        v, s = map_field(mk("text", "Are you authorized to work?"), self.profile)
+        v, s = map_field(mk("text", "Are you authorized to work?"), self.profile, {"location": "Austin, TX"})
         self.assertEqual((v, s), ("Yes", "sensitive"))
 
     def test_sensitive_missing_no_option_is_never_guessed(self):
@@ -63,7 +63,7 @@ class TestMapField(unittest.TestCase):
 
     def test_custom_answer(self):
         v, s = map_field(mk("textarea", "Why do you want to join us?"), self.profile)
-        self.assertEqual((v, s), ("Because mission", "profile"))
+        self.assertEqual((v, s), ("Because mission", "custom"))
 
     def test_words_inside_other_words_do_not_match(self):
         self.profile["eeoc"].update(hispanic_latino="No", race_ethnicity="Asian")
@@ -81,15 +81,61 @@ class TestMapField(unittest.TestCase):
                             ("How did you hear about Acme?", ["Company Website"])):
             self.assertEqual(map_field(mk("text", label), self.profile), (want, "profile"), label)
 
+    def test_portfolio_and_password_in_one_box(self):
+        self.profile["candidate"].update(website="https://s.example", portfolio_password="pw")
+        self.assertEqual(map_field(mk("text", "Portfolio + Password *"), self.profile), ("https://s.example (password: pw)", "profile"))
+        self.assertEqual(map_field(mk("text", "Website/Portfolio (Please include password when applicable)"), self.profile),
+                         ("https://s.example (password: pw)", "profile"))
+        self.assertEqual(map_field(mk("text", "Portfolio password"), {"candidate": {"portfolio_password": "pw"}}), ("pw", "profile"))
+
     def test_word_terms_does_not_turn_sponsorship_into_consent(self):
         self.profile["work"]["requires_sponsorship"] = False
         f = mk("select", "Do you require visa sponsorship under the terms of this role?", options=[("Yes", 1), ("No", 0)])
-        self.assertEqual(map_field(f, self.profile), ("No", "sensitive"))
+        self.assertEqual(map_field(f, self.profile, {"location": "Remote - US"}), ("No", "sensitive"))
 
     def test_consent_that_mentions_a_sensitive_topic_goes_to_human(self):
         self.profile["work"]["requires_sponsorship"] = False
         f = mk("select", "I acknowledge this role does not offer visa sponsorship", options=[("Yes", 1), ("No", 0)])
         self.assertEqual(map_field(f, self.profile), (None, "sensitive-missing"))
+
+    # --- work authorization is per country ---
+    def work(self, label, location="", **work):
+        self.profile["work"].update(requires_sponsorship=False, **work)
+        return map_field(mk("select", label, options=[("Yes", 1), ("No", 0)]), self.profile, {"location": location})
+
+    def test_us_answers_are_not_used_for_other_countries(self):
+        for label, location in (("Do you require visa sponsorship to work at Acme in the UK?", "San Francisco, CA"),
+                                ("Do you now require immigration sponsorship to work for Acme in Canada?", "Remote Canada"),
+                                ("Are you authorized to work in the country for which you applied?", "Tel Aviv, Israel"),
+                                ("Are you authorized to work in the US or Canada?", "Remote US"),
+                                ("Will you require visa sponsorship for employment?", "Denver, CO; Toronto, ON"),
+                                ("Will you require visa sponsorship for employment?", "Denver, CO; Somewhere"),
+                                ("Will you require visa sponsorship for employment?", "")):
+            self.assertEqual(self.work(label, location), (None, "sensitive-missing"), label)
+
+    def test_us_answers_are_used_for_us_jobs(self):
+        self.assertEqual(self.work("Do you require sponsorship to work in the U.S.?", "Toronto, ON"), ("No", "sensitive"))
+        self.assertEqual(self.work("Are you authorized to work in the country of hire?", "San Mateo, CA"), ("Yes", "sensitive"))
+
+    def test_answers_stored_for_another_country(self):
+        other = {"UK": {"work_authorization": False, "requires_sponsorship": True}}
+        self.assertEqual(self.work("Do you require visa sponsorship?", "London, England", other_countries=other), ("Yes", "sensitive"))
+        self.assertEqual(self.work("Do you require visa sponsorship?", "Dublin, Ireland", other_countries=other), (None, "sensitive-missing"))
+
+    def test_custom_answer_must_name_the_other_country(self):
+        self.profile["answers"]["custom"] = [{"match": "sponsorship", "answer": "No"}, {"match": "sponsorship.*canada", "answer": "Yes"}]
+        self.assertEqual(self.work("Do you require sponsorship in Canada?"), ("Yes", "profile"))
+        self.assertEqual(self.work("Do you require sponsorship in the UK?"), (None, "sensitive-missing"))
+
+    def test_citizenship_is_never_guessed(self):
+        self.assertEqual(map_field(mk("text", "Are you a citizen of any of these countries?"), self.profile), (None, "sensitive-missing"))
+
+    def test_consent_is_left_to_the_person(self):
+        for kind, label in (("checkbox", "I consent to Acme processing my responses to the demographic survey"),
+                            ("select", "Please review and acknowledge the Candidate Arbitration Agreement")):
+            f = mk(kind, label, options=[("I agree", 1)] if kind == "select" else None)
+            self.assertEqual(map_field(f, self.profile), (None, "consent-missing"), label)
+        self.assertEqual(map_field(mk("checkbox", "I certify this is accurate"), self.profile), ("Yes", "profile"))
 
     def test_other_uploads_do_not_get_the_resume(self):
         self.assertEqual(map_field(mk("file", "Transcript"), self.profile), (None, "file-missing"))

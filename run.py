@@ -11,36 +11,59 @@ from pathlib import Path
 import httpx, yaml
 from playwright.async_api import async_playwright
 from agent.ats import classify, AUTOMATABLE, RECAPTCHA_V3, rewrite
-from agent import llm
+from agent import ashby, greenhouse, llm
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
+CLOSED_RX = re.compile(r"no longer accepting|no longer available|this (job|role|position|posting)[^.]{0,30}"
+                       r"(closed|no longer|filled|removed)|position (has been|is) (closed|filled)|"
+                       r"posting (is )?closed", re.I)
+
+def _closed_reason(url, r):
+    """Why this response shows the posting is gone, or None."""
+    if r.status_code in (404, 410): return f"the page answers {r.status_code}"
+    final = str(r.url)
+    ids = re.findall(r"\d{6,}", url)
+    # A posting link that now leads to a job LIST without its id. The final address must be a
+    # known kind of list, so that sites which merely rewrite the id are not called closed.
+    if ids and ids[-1] not in final:
+        if re.search(r"/(jobs|careers|openings|positions)/?(\?|$)", final, re.I) or greenhouse.is_board_home(final):
+            return "the link now leads to the company's job list"
+    # Only text a visitor can see: scripts carry every message the site might ever show.
+    text = re.sub(r"(?is)<(script|style|template|noscript)\b.*?</\1\s*>|<!--.*?-->|<[^>]+>", " ", r.text)
+    said = CLOSED_RX.search(re.sub(r"\s+", " ", text))
+    return f'the page says "{said.group(0)}"' if said else None
+
+def _is_job_list(url):
+    """True when an address is a company's list of jobs and carries nothing that names one job."""
+    if greenhouse.is_board_home(url): return True
+    return not re.search(r"\d{5,}|[0-9a-f]{8}-[0-9a-f]{4}-", url, re.I) and \
+        bool(re.search(r"/(jobs|careers|openings|positions|listings|results|search)/?(\?|#|$)", url, re.I))
+
 def liveness(client, url):
+    """Returns (state, response, reason); state is live | closed | job-list | http-<code> | unreachable:<error>."""
     try:
         r = client.get(url, follow_redirects=True, timeout=15)
-        if r.status_code in (404, 410): return "closed", r
-        if r.status_code >= 400: return f"http-{r.status_code}", r
-        final = str(r.url)
-        jid = re.search(r"/jobs?/(\d{6,})", url)
-        # closed only when a job-id URL redirected to a board LISTING that dropped the id
-        # (requires positive evidence of a listing path — avoids false "closed" on id rewrites)
-        if jid and jid.group(1) not in final and re.search(r"/(jobs|careers|openings|positions)/?(\?|$)", final, re.I):
-            return "closed", r
-        # require a strong, unambiguous closed phrase (the old loose regex false-flagged live roles)
-        if re.search(r"no longer accepting|no longer available|this (job|role|position|posting)[^.]{0,30}"
-                     r"(closed|no longer|filled|removed)|position (has been|is) (closed|filled)|"
-                     r"posting (is )?closed", r.text, re.I):
-            return "closed", r
-        return "live", r
+        why = _closed_reason(url, r)
+        if why and greenhouse.is_listed(client, url):
+            # Greenhouse itself still lists the job, so don't write it off
+            return ("live", r, "") if r.status_code < 400 else (f"http-{r.status_code}", r, "still listed by Greenhouse")
+        if why: return "closed", r, why
+        if r.status_code >= 400: return f"http-{r.status_code}", r, ""
+        if ashby.is_gone(client, str(r.url)) or ashby.is_gone(client, url):
+            return "closed", r, "it is not on the company's public Ashby job list"
+        if _is_job_list(str(r.url)):
+            return "job-list", r, "the link leads to a list of jobs, not to one posting"
+        return "live", r, ""
     except Exception as e:
-        return f"unreachable:{type(e).__name__}", None
+        return f"unreachable:{type(e).__name__}", None, ""
 
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tracker", default=None)
     ap.add_argument("--profile", default="profile.yaml")
     ap.add_argument("--live", action="store_true")
-    ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--limit", type=int, default=None, help="open at most this many forms, whether or not they can be completed (default: policy.max_per_run)")
     ap.add_argument("--rows", default=None, help="comma-separated Excel row numbers")
     ap.add_argument("--company", default=None, help="only rows whose Company matches (comma-separated, substring ok)")
     ap.add_argument("--headed", action="store_true")
@@ -100,7 +123,7 @@ async def main():
         wants = [c.strip().lower() for c in args.company.split(",")]
         rows = [r for r in rows if any(w in str(r[1]).lower() for w in wants)]
     limit = args.limit or profile["policy"]["max_per_run"]
-    done = 0
+    opened = 0
     ua = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
     if args.mark:                        # manual status set on selected rows, no browser
         if not (args.rows or args.company):
@@ -124,16 +147,16 @@ async def main():
             for r, company, role, url in rows:
                 if not str(url).strip():
                     bad += 1; print(f"row {r:>3}  {str(company)[:18]:18} {'no-url':11} {str(role)[:42]}"); continue
-                state, _ = liveness(client, rewrite(url))
+                state, _, why = liveness(client, rewrite(url))
                 if state == "live":
-                    live += 1; tag = "live"
+                    live += 1; tr.clear_closed(r); tag = "live"
                 elif state == "closed":
-                    closed += 1; tr.mark_closed(r); tag = "CLOSED"
+                    closed += 1; tr.mark_closed(r); tag = "CLOSED"; role = f"{str(role)[:42]} — {why}"
                 else:
-                    bad += 1; tag = state
-                print(f"row {r:>3}  {str(company)[:18]:18} {tag:11} {str(role)[:42]}")
+                    bad += 1; tag = state; role = f"{str(role)[:42]} — {why}" if why else role
+                print(f"row {r:>3}  {str(company)[:18]:18} {tag:11} {str(role)[:110]}")
         tr.save()
-        print(f"\n{len(rows)} unapplied rows checked: {live} live, {closed} closed (marked), {bad} unreachable/no-url\n-> {out}")
+        print(f"\n{len(rows)} unapplied rows checked: {live} live, {closed} closed (marked), {bad} unclear (job list, unreachable or no link)\n-> {out}")
         return
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=not args.headed)
@@ -141,7 +164,7 @@ async def main():
         ctx.set_default_timeout(10000)
         with httpx.Client(headers=ua) as client:
             for r, company, role, url in rows:
-                if done >= limit: break
+                if opened >= limit: break
                 if any(re.search(pat, str(role) or "") for pat in profile["policy"].get("skip_title_patterns", [])):
                     tr.sh.cell(r, 13).value = "Skipped (title filter)"; tr.save()
                     print(f"row {r:>3} {company} — skipped by title filter"); continue
@@ -150,16 +173,20 @@ async def main():
                     print(f"row {r:>3} {company} — human-only per policy, routed to Exceptions"); continue
                 role_url = url                       # the human-facing posting ("Apply now" lives here)
                 url = rewrite(url)                   # mapped form/embed URL — for classify + automated fill
-                state, resp = liveness(client, url)
+                state, resp, why = liveness(client, url)
                 if state == "closed":
-                    tr.mark_closed(r); print(f"row {r:>3} {company} — closed"); continue
+                    tr.mark_closed(r); print(f"row {r:>3} {company} — closed: {why}"); continue
+                if state == "job-list":
+                    tr.mark_exception(r, company, role, url, state, f"{why}: {resp.url}")
+                    print(f"row {r:>3} {company} — {why}: {resp.url}"); continue
                 if state != "live":
-                    tr.mark_exception(r, company, role, url, "unreachable", state); continue
+                    tr.mark_exception(r, company, role, url, "unreachable", f"{state} {why}".strip())
+                    print(f"row {r:>3} {company} — couldn't open the posting ({state}) {why}".rstrip()); continue
                 ats = classify(url, resp.text if resp else "", str(resp.url) if resp else "")
                 v3 = ats in RECAPTCHA_V3             # invisible reCAPTCHA v3 (Ashby): never auto-submit
                 if (ats not in AUTOMATABLE or v3):
                     if args.assist and args.headed and ats != "linkedin":
-                        page = await ctx.new_page()
+                        page = await ctx.new_page(); opened += 1
                         try:
                             # open the ROLE page, not the bare form — you click "Apply now" in your own session
                             await page.goto(role_url, wait_until="domcontentloaded", timeout=45000)
@@ -171,10 +198,10 @@ async def main():
                                 if cmd == "f":
                                     from agent.forms import common as _c
                                     flds = await _c.discover(page)
-                                    fl, un, _ = await flow.fill_fields(page, flds, profile, {"company": company, "role": role})
+                                    fl, un, _ = await flow.fill_fields(page, flds, profile, {"company": company, "role": role, "location": tr.location(r)})
                                     print(f"     filled {len(fl)} field(s); needs you: {[l for l,_ in un] or 'none'}")
                                 elif cmd == "d":
-                                    tr.mark_applied(r, "assisted manual submit"); done += 1; break
+                                    tr.mark_applied(r, "assisted manual submit"); break
                                 elif cmd == "s":
                                     tr.mark_exception(r, company, role, url, f"manual-ats:{ats}", "skipped in assist"); break
                         finally:
@@ -183,9 +210,9 @@ async def main():
                     if ats not in AUTOMATABLE:       # true manual ATS, no assist → Exceptions
                         tr.mark_exception(r, company, role, url, f"manual-ats:{ats}",
                                           "platform prohibits automation; apply by hand" if ats == "linkedin" else "")
-                        print(f"row {r:>3} {company} — {ats}, routed to Exceptions"); continue
+                        print(f"row {r:>3} {company} — {ats} site, routed to Exceptions: {resp.url}"); continue
                     # else: v3 (Ashby) without --assist → fall through to automated fill-for-reference (never submits)
-                page = await ctx.new_page()
+                page = await ctx.new_page(); opened += 1
                 shot = f"logs/row{r}_{company.replace(' ','_')}.png"
                 async def pause(pg):
                     print(f"  >> CAPTCHA on {company}: click the checkbox in the browser window, then press Enter here.")
@@ -200,27 +227,32 @@ async def main():
                     return "skip" if ans.strip().lower() in ("s", "skip", "n") else "submit"
                 try:
                     res = await flow.run(page, str(resp.url), ats, profile,
-                                         {"company": company, "role": role}, shot, live=args.live,
+                                         {"company": company, "role": role, "url": role_url, "location": tr.location(r)}, shot, live=args.live,
                                          pause_for_human=pause if (args.live and args.headed) else None,
                                          review_pause=review if (args.live and args.headed) else None,  # always: a human confirms every submit
-                                         allow_flagged=args.allow_flagged)
+                                         allow_flagged=args.allow_flagged,
+                                         get_form=greenhouse.fetch_form)
                 except Exception as e:
                     res = {"status": "exception", "reason": "crash", "detail": repr(e)[:200]}
                 finally:
                     json.dump(res if 'res' in dir() else {}, open(shot.replace(".png", "_result.json"), "w"), default=str, indent=1)
                     await page.close()
                 if res["status"] == "submitted":
-                    tr.mark_applied(r, res.get("detail", "submitted")); done += 1
+                    tr.mark_applied(r, res.get("detail", "submitted"))
                 elif res["status"] == "dry-run-ok":
                     tr.mark_dryrun(r)
-                    print(f"row {r:>3} {company} — DRY RUN ok, {len(res['filled'])} fields, see {shot}"); done += 1
+                    print(f"row {r:>3} {company} — DRY RUN ok, {len(res['filled'])} fields, see {shot}")
                 elif res.get("reason") == "no-confirmation-after-submit":
                     # the button WAS clicked — never blind-retry; flag for the human to verify
                     tr.mark_needs_check(r, "submitted but no confirmation seen — verify by hand")
-                    print(f"row {r:>3} {company} — SUBMITTED but unconfirmed; flagged for your check"); done += 1
+                    print(f"row {r:>3} {company} — SUBMITTED but unconfirmed; flagged for your check")
                 else:
                     tr.mark_exception(r, company, role, url, res["reason"], res.get("detail", ""))
                     print(f"row {r:>3} {company} — exception: {res['reason']}")
+                if ats == "greenhouse" and res.get("form_definition") is False:
+                    print("     (couldn't read Greenhouse's form definition; questions were matched by label)")
+                for label in res.get("not_found_on_page") or []:
+                    print(f"     required, but not found on the page: {label[:100]}")
                 print(json.dumps({k: v for k, v in res.items() if k != 'filled'})[:200])
         await browser.close()
     print(f"\nDone. Tracker written to {out}; screenshots in logs/.")

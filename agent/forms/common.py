@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent.places import countries, job_countries
 from agent.forms.match import match_accept, match_decline, match_option
 
 class NoOptionMatch(ValueError):
@@ -11,11 +12,19 @@ class NoOptionMatch(ValueError):
 @dataclass
 class Field:
     handle: object
-    kind: str            # text|email|tel|textarea|select|file|checkbox|radio-group
+    kind: str            # text|email|tel|textarea|select|file|checkbox|radio-group|checkbox-group
     label: str
     required: bool
     options: list = field(default_factory=list)
     name: str = ""
+    dom_id: str = ""
+    # filled in when the site publishes its form definition (agent/greenhouse.py)
+    key: str = ""        # the site's own name for the question
+    question: str = ""   # the question's published wording
+    multi: bool = False  # more than one option may be chosen
+
+    @property
+    def ask(self): return self.question or self.label
 
 H = [  # (regex on label, profile path)
     (r"\bfirst\s*name\b", "candidate.first_name"),
@@ -60,6 +69,19 @@ SENSITIVE = [
 ESSAY_RX = re.compile(r"^(please )?(tell us|share|explain|walk us|why\b|describe (a|an|how|the|your (experience|approach|role)))|"
                       r"\bexperience (with|in|of|managing|leading|working)\b|\bfavou?rite\b", re.I)
 
+# Greenhouse's fixed field names say what is being asked without reading the label.
+KEYS = {"first_name": "candidate.first_name", "last_name": "candidate.last_name", "email": "candidate.email",
+        "phone": "candidate.phone", "location": "candidate.location"}
+SENSITIVE_KEYS = {"gender": "eeoc.gender", "race": "eeoc.race_ethnicity", "hispanic_ethnicity": "eeoc.hispanic_latino",
+                  "veteran_status": "eeoc.veteran_status", "disability_status": "eeoc.disability_status"}
+
+def checkbox_group(q, boxes):
+    """One field for a question whose options are separate checkboxes."""
+    f = Field(boxes[0].handle, "checkbox-group", q.label, q.required, [(b.label, b.handle) for b in boxes],
+              boxes[0].name, key=q.name, question=q.label, multi=q.multi)
+    f.page = getattr(boxes[0], "page", None)
+    return f
+
 def get(profile: dict, path: str):
     cur = profile
     for p in path.split("."):
@@ -73,7 +95,7 @@ _RETAG = Path(__file__).with_name("retag.js").read_text()
 
 def _mk(page, d):
     f = Field(page.locator(f'[data-aa="{d["aa"]}"]'), d["kind"], d["label"], d["required"],
-              [(t, v) for t, v in d["options"]], d.get("name", ""))
+              [(t, v) for t, v in d["options"]], d.get("name", ""), d.get("id", ""))
     f.page, f.aa = page, d["aa"]
     if d["kind"] == "radio-group":
         f.options = [(t, page.locator(f'[data-aa="{aa}"]')) for t, aa in d["options"]]
@@ -84,7 +106,7 @@ async def discover(page) -> list[Field]:
     return [_mk(page, d) for d in data]
 
 async def retag(f: Field):
-    aa = await f.page.evaluate(_RETAG, [f.label, f.kind])
+    aa = await f.page.evaluate(_RETAG, [f.label, f.kind, f.dom_id])
     if aa is None: return False
     f.aa, f.handle = aa, f.page.locator(f'[data-aa="{aa}"]')
     return True
@@ -92,8 +114,26 @@ async def retag(f: Field):
 
 CONSENT_RX = re.compile(r"\backnowledge|\bprivacy (notice|policy)\b|\bterms (of (use|service|employment)|(and|&) conditions)\b|\bconsent to\b", re.I)
 
-def _custom_answer(lab, profile):
+# Consent and binding agreements are the candidate's to give, box by box.
+PERSONAL_CONSENT_RX = re.compile(r"\bconsent|\barbitration\b|\bbe bound\b|\bbackground check|\bi authori[sz]e\b|\b(sms|text messages?|marketing)\b", re.I)
+# Citizenship and immigration status: no stored fact answers these, and nothing may guess them.
+LEGAL_RX = re.compile(r"\bcitizen|\bnationalit|\bpermanent residen|\bimmigration\b|\bwork permit|\beligible to work\b|\bexport control", re.I)
+WORK_PATHS = ("work.requires_sponsorship", "work.work_authorization")
+HOME = "united states"   # work_authorization and requires_sponsorship in the profile are about the US
+
+def _work_answer(path, asked, profile):
+    """The stored answer for the countries asked about, or None unless it is the same for all of them."""
+    key = path.split(".")[1]
+    other = {}
+    for name, facts in (get(profile, "work.other_countries") or {}).items():
+        for c in countries(name) or {str(name).lower()}: other[c] = facts or {}
+    found = [get(profile, path) if c == HOME else other.get(c, {}).get(key) for c in asked]
+    return found[0] if found and all(v == found[0] for v in found) else None
+
+def _custom_answer(lab, profile, about=None):
+    """The candidate's own answer to this question. `about` = countries it must have been written for."""
     for entry in (get(profile, "answers.custom") or []):
+        if about is not None and not (about and about <= countries(entry.get("match", ""))): continue
         try:
             hit = re.search(entry.get("match", ""), lab, re.I)
         except re.error:
@@ -101,19 +141,34 @@ def _custom_answer(lab, profile):
         if hit: return str(entry.get("answer", ""))
     return None
 
-def map_field(f: Field, profile: dict):
+def map_field(f: Field, profile: dict, job: dict = None):
     """Returns (value, source) or (None, None).
-    source: 'profile'|'sensitive'|'decline'|'consent'|'sensitive-missing'|'file-missing'."""
-    lab = f.label.lower()
+    source: 'profile'|'custom'|'sensitive'|'decline'|'consent'|
+    'sensitive-missing'|'consent-missing'|'file-missing'."""
+    lab = f.ask.lower()
     texts = [t for t, _ in f.options]
     consent, essay = CONSENT_RX.search(lab), ESSAY_RX.search(lab)
-    path = next((p for rx, p in SENSITIVE if re.search(rx, lab)), None)
+    if f.kind != "file" and PERSONAL_CONSENT_RX.search(lab):
+        custom = _custom_answer(lab, profile)
+        return (custom, "profile") if custom is not None else (None, "consent-missing")
+    path = SENSITIVE_KEYS.get(f.key)
+    if path: consent = essay = None      # a standard question, whatever its label looks like
+    elif f.key in KEYS:
+        v = get(profile, KEYS[f.key])
+        if v: return (str(v), "profile")
+    path = path or next((p for rx, p in SENSITIVE if re.search(rx, lab)), None)
+    if not path and f.kind != "file" and LEGAL_RX.search(lab): path = "legal"
     if path:
         # A consent or essay question that also touches a sensitive topic is not asking for the
         # stored fact, so only an answer the candidate wrote for it will do.
         v = None if consent or essay or f.kind == "textarea" else get(profile, path)
+        about = None
+        if path in WORK_PATHS:            # an answer about one country says nothing about another
+            asked = countries(f.ask) or job_countries((job or {}).get("location"))
+            if asked != {HOME}: about = asked
+            v = None if v is None and asked == {HOME} else _work_answer(path, asked, profile)
         if v is None:
-            custom = _custom_answer(lab, profile)
+            custom = _custom_answer(lab, profile, about)
             if custom is not None: return (custom, "profile")
             i = match_decline(texts)
             if i is not None: return (texts[i], "decline")
@@ -122,11 +177,12 @@ def map_field(f: Field, profile: dict):
         return (v, "sensitive")
     if consent and f.options:
         i = match_accept(texts)
+        if i is not None and PERSONAL_CONSENT_RX.search(texts[i]): return (None, "consent-missing")
         if i is not None: return (texts[i], "profile")
     if consent and f.kind == "text":
         return ("acknowledge", "consent")  # combobox acknowledgments: pick the accept option
     if f.kind == "checkbox":
-        if re.search(r"i agree|certify|acknowledge|consent|i confirm", lab):
+        if re.search(r"i agree|certify|acknowledge|i confirm", lab):
             return ("Yes", "profile")
         hh = get(profile, "work.how_heard") or []
         hh = hh if isinstance(hh, list) else [hh]
@@ -134,14 +190,19 @@ def map_field(f: Field, profile: dict):
             return ("Yes", "profile")
         return (None, None)
     custom = _custom_answer(lab, profile)
-    if custom is not None: return (custom, "profile")
+    if custom is not None: return (custom, "custom")
     if f.kind == "file":
+        lab = f.key.replace("_", " ") if f.key in ("resume", "cover_letter") else lab
         kinds = {"resume": r"\br[eé]sum[eé]|\bcv\b|curriculum vitae", "cover": r"\bcover\b"}
         at = {k: m.start() for k, rx in kinds.items() if (m := re.search(rx, lab))}
         kind = min(at, key=at.get) if at else ("resume" if not lab else None)
         if kind is None: return (None, "file-missing")
         p = get(profile, "candidate.resume_path" if kind == "resume" else "candidate.cover_letter_path")
         return (p, "profile") if p and Path(p).exists() else (None, "file-missing")
+    if re.search(r"(portfolio|website).*password", lab) \
+            and not re.search(r"(portfolio|website|site)('s)? password|password (for|to)\b", lab) and get(profile, "candidate.website"):
+        link, pw = get(profile, "candidate.website"), get(profile, "candidate.portfolio_password")
+        return (f"{link} (password: {pw})" if pw else str(link), "profile")   # "Portfolio + Password" wants both
     if not essay:
         for rx, path in H:
             if re.search(rx, lab):
@@ -204,6 +265,15 @@ async def fill_field(f: Field, value, source="profile"):
         await f.handle.select_option(value=f.options[_pick(f, value, any_of)][1]); return
     if f.kind == "radio-group":
         await f.options[_pick(f, value, any_of)][1].check(); return
+    if f.kind == "checkbox-group":
+        texts = [t for t, _ in f.options]
+        values = value if isinstance(value, list) else [value]
+        picks = [match_option(v, texts) for v in values]
+        if not any_of and None in picks or all(i is None for i in picks) or (not f.multi and len(set(picks)) > 1):
+            raise NoOptionMatch(f"the options do not clearly include the stored answer: {[t[:45] for t in texts[:8]]}")
+        for i in picks:
+            if i is not None: await f.options[i][1].check()
+        return
     if f.kind == "checkbox":
         if str(value).lower() in ("yes", "true", "1"):
             await f.handle.check()
@@ -211,9 +281,15 @@ async def fill_field(f: Field, value, source="profile"):
                 raise ValueError(f"checkbox did not register: {f.label!r}")
         return
     values = value if isinstance(value, list) else [value]
+    if len(values) > 1 and not any_of and not f.multi and \
+            not (f.kind == "text" and not f.key and await f.handle.evaluate("e => !!e.closest('[class*=is-multi]')")):
+        raise NoOptionMatch(f"one answer allowed, but the profile lists {len(values)}")
     if f.kind == "text":
+        if f.options and source != "consent":   # published options: rule out a mismatch before touching the page
+            for v in [values] if any_of else values:
+                _pick(f, v, any_of)
         combo = await f.handle.evaluate("""e=>e.getAttribute('aria-autocomplete')==='list'||e.getAttribute('role')==='combobox'||!!e.closest('[role=combobox]')""")
-        if combo or source in ("sensitive", "consent", "llm"):   # some comboboxes carry no role; look before typing
+        if combo or f.options or source in ("sensitive", "consent", "llm"):   # some comboboxes carry no role; look before typing
             picked = []
             for n, v in enumerate(values):
                 choose = match_accept if source == "consent" else (lambda texts, v=v: match_option(v, texts))
