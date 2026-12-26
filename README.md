@@ -54,7 +54,8 @@ M `Status`, N `Applied?`, O `Date`, P `Follow-up`. The agent reads K, writes M�
 Rows with anything in `Applied?` are never re-attempted.
 
 ## Setup
-    pip install -r requirements.txt
+    python3 -m venv .venv && source .venv/bin/activate   # activate again in each new Terminal window
+    pip install -r requirements.txt                      # run again after updating the code
     python -m playwright install chromium
     cp .env.example .env                # then add ANTHROPIC_API_KEY: résumé-aware matching, --near, free-text answers
 
@@ -139,6 +140,10 @@ The tracker is edited **in place** (a timestamped snapshot is saved under `backu
 Two no-browser helpers work on the same file, honoring `--rows`/`--company`:
     python run.py --tracker YourTracker.xlsx --check               # which postings are still live? marks closed ones
     python run.py --tracker YourTracker.xlsx --mark applied --rows 42 --note "ref #123"   # set status by hand
+`--check` reports each row as `live`, `CLOSED` (with the reason, and marked in the tracker),
+`job-list` (the link leads to a list of jobs, not one posting: replace it), `http-…` or
+`unreachable:…` (couldn't be read, so nothing is marked), or `no-url`. A row marked closed
+earlier loses that mark when its posting turns out to be open.
 `--mark` takes `applied` | `closed` | `skip` | any free text. Recaptcha-v3 (Ashby) rows are
 labeled "apply by hand"; in `--assist --headed` they open on the **role page** (where "Apply
 now" lives) so you complete them in your own session — the agent fills, you submit.
@@ -194,6 +199,15 @@ a person (some companies explicitly require it; respect that).
 `work_authorization` and `requires_sponsorship` are about the US. For a question about another
 country, or a job elsewhere, the tool uses `work.other_countries` and otherwise leaves the
 question for you. A job whose location it can't place is left for you too.
+
+## Claude: model, cost, and what is sent
+Claude calls use Opus 5.6 (`MODEL` in `agent/llm.py`): $4 per million tokens in, $20 out. Each run
+prints how many requests it made and roughly what they cost. Anthropic keeps requests to this model for 30 days.
+Without an API key nothing is sent. With one:
+- Free-text answers send the `candidate`, `work` and `answers` sections, plus the company, role and question.
+- Role matching sends `candidate`, `work` and `search`, your résumé PDF, and the job titles and locations.
+
+`eeoc`, `policy`, the portfolio password and file paths are never sent, unless you typed them into another section.
 
 ## Note on attestations
 Forms include "I certify this is accurate." The agent checks it because the

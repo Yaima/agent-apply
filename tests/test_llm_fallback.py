@@ -1,19 +1,44 @@
-"""LLM helpers degrade gracefully with no API key, and JSON parsing fails closed."""
+"""LLM helpers degrade gracefully with no API key, and unusable replies are never answers."""
 import json, os, tempfile, unittest
 from types import SimpleNamespace
 from unittest import mock
 from agent import llm
 
 
-class TestParseJson(unittest.TestCase):
-    def test_plain(self):
-        self.assertEqual(llm._parse_json('{"a": 1}', None), {"a": 1})
+def client(text, stop="end_turn", sent=None):
+    """Stands in for the Anthropic client; `sent` collects the requests."""
+    def create(**kw):
+        if sent is not None: sent.append(kw)
+        usage = SimpleNamespace(input_tokens=1000, output_tokens=100)
+        return SimpleNamespace(content=[SimpleNamespace(type="thinking"), SimpleNamespace(type="text", text=text)], stop_reason=stop, usage=usage)
+    return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
 
-    def test_fenced(self):
-        self.assertEqual(llm._parse_json('```json\n{"a": 1}\n```', None), {"a": 1})
 
-    def test_unparseable_returns_default(self):
-        self.assertIsNone(llm._parse_json("not json at all", None))
+class WithClaude(unittest.TestCase):
+    def use(self, *a, **kw):
+        for p in (mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}), mock.patch.object(llm, "_client", client(*a, **kw)),
+                  mock.patch.object(llm, "_brief", None), mock.patch.dict(llm.spent, {"calls": 0, "usd": 0.0})):
+            p.start(); self.addCleanup(p.stop)
+
+
+class TestReplies(WithClaude):
+    def test_answer(self):
+        self.use('{"answer": "Yes", "confidence": 0.95, "reason": "r"}')
+        self.assertEqual(llm.answer_question("Q?", "select", [("Yes", 1)], {}, {})["answer"], "Yes")
+        self.assertEqual(llm.cost_note(), "Claude: 1 request, about $0.01")
+
+    def test_refused_cut_off_or_mismatched_reply_is_not_an_answer(self):
+        for stop in ("refusal", "max_tokens", "schema_enforcement_failed"):
+            self.use('{"answer": "Yes", "confidence": 0.95, "reason": "r"}', stop)
+            self.assertEqual(llm.answer_question("Q?", "text", [], {}, {}), {"answer": None, "confidence": 0.0, "reason": f"no usable reply from Claude ({stop})"})
+
+    def test_ranking(self):
+        self.use('{"keep": [{"index": 1, "reason": "fits"}]}')
+        self.assertEqual(llm.rank_roles([("A", ""), ("B", "")], "brief"), [(False, ""), (True, "fits")])
+
+    def test_ranking_keeps_none_when_the_reply_is_unusable(self):
+        self.use("", "refusal")
+        self.assertEqual(llm.rank_roles([("A", "")], "brief"), [(False, "")])
 
 
 class TestNoKeyFallback(unittest.TestCase):
@@ -57,21 +82,15 @@ class TestLoadEnv(unittest.TestCase):
         self.assertEqual(self.load({"ANTHROPIC_API_KEY": "from-shell"}), "from-shell")
 
 
-class TestWhatIsSent(unittest.TestCase):
+class TestWhatIsSent(WithClaude):
     def test_portfolio_password_is_never_sent(self):
         sent = []
-
-        def create(**kw):
-            sent.append(json.dumps(kw, default=str))
-            return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"answer": "x", "confidence": 1}')])
-        client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        self.use('{"answer": "x", "confidence": 1, "reason": ""}', sent=sent)
         profile = {"candidate": {"first_name": "Sam", "portfolio_password": "hunter2", "resume_path": "resume/sam.pdf"}}
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}), mock.patch.object(llm, "_client", client), \
-                mock.patch.object(llm, "_brief", None):
-            llm.answer_question("Why us?", "textarea", [], profile, {})
-            llm.candidate_brief(profile)
+        llm.answer_question("Why us?", "textarea", [], profile, {})
+        llm.candidate_brief(profile)
         self.assertEqual(len(sent), 2)
-        for body in sent:
+        for body in map(json.dumps, sent):
             self.assertIn("Sam", body)
             self.assertNotIn("hunter2", body)
             self.assertNotIn("sam.pdf", body)
