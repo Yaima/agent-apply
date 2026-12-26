@@ -62,7 +62,7 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         async def reviewer(page, todo):
             self.todo.append(list(todo))
             return await review(page, todo) if review else "submit"
-        async def get_form(urls, html): return questions, location
+        async def get_form(urls, html): return questions, location, ""
         return await flow.run(self.page, "https://jobs.test/1", ats, prof, {"company": "T", "role": "R", "location": location},
                               os.path.join(self.dir.name, "s.png"), live=live, confirm_timeout=1500,
                               review_pause=reviewer if live else None, pause_for_human=pause,
@@ -229,6 +229,28 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
             "Portfolio + Password": ("https://sam.example (password: (your portfolio password))", "profile"),
             "Nickname": ("", "blank"), "Team size?": ("8", "llm"), "Best color?": ("not known", "you")})
         self.assertEqual([a["quotes"] for a in answers if a["source"] == "llm"], [["led 8 people"]])
+
+    # --- drafts for essay questions ---
+    async def test_draft_is_shown_but_never_entered_or_submitted_as_is(self):
+        asked, seen = [], []
+
+        def draft(question, profile, job, posting):
+            asked.append((question, "posting" in job, "Email" in posting))
+            return {"draft": "I design  billing tools.", "quotes": ["billing tools"]}
+
+        async def review(page, todo):
+            seen.append((await page.input_value("#q"), list(todo)))
+            await page.fill("#q", ["I design billing tools.", "Billing is my thing."][len(seen) - 1])
+            return "submit"
+        answers = []
+        with mock.patch.object(flow.llm, "draft_answer", draft):
+            r = await self.fill("<div><label for=q>Why do you want to join us? *</label><textarea id=q required></textarea></div>",
+                                live=True, review=review, answers=answers)
+        why = "Why do you want to join us? *"
+        self.assertEqual(asked, [(why, False, True)])
+        self.assertEqual(seen, [("", [why]), ("I design billing tools.", [f"rewrite the draft in your own words: {why}"])])
+        self.assertEqual(r["status"], "submitted")
+        self.assertEqual([a["draft"] for a in answers if a["source"] == "you"], ["I design  billing tools."])
 
     # --- left for the person ---
     async def test_single_choice_race_with_two_stored_values_is_left_blank(self):

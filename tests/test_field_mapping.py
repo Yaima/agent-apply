@@ -65,6 +65,12 @@ class TestMapField(unittest.TestCase):
         v, s = map_field(mk("textarea", "Why do you want to join us?"), self.profile)
         self.assertEqual((v, s), ("Because mission", "custom"))
 
+    def test_answer_saved_for_one_company(self):
+        self.profile["answers"]["custom"].append({"company": "Figma", "match": "join", "answer": "I use it daily"})
+        f = mk("textarea", "Why do you want to join us?")
+        self.assertEqual(map_field(f, self.profile, {"company": "figma"})[0], "I use it daily")
+        self.assertEqual(map_field(f, self.profile, {"company": "Acme"})[0], "Because mission")
+
     def test_words_inside_other_words_do_not_match(self):
         self.profile["eeoc"].update(hispanic_latino="No", race_ethnicity="Asian")
         self.profile["candidate"]["location"] = "Austin, TX"

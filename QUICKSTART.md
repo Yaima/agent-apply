@@ -8,7 +8,7 @@ Total setup: ~20 minutes, once.
 - A Mac (Windows works too; commands differ slightly — ask any AI assistant to translate)
 - Python 3.11 or newer: download from python.org → Downloads → install like any app
 - An Anthropic API key (console.anthropic.com → API Keys) — lets the tool match roles to
-  your résumé and answer written questions like "Why this company?" in YOUR words.
+  your résumé, answer factual questions from it, and draft replies to "Why this company?".
   Everything still works without it (simpler keyword matching instead)
 - Your resume as a PDF
 
@@ -73,6 +73,10 @@ read the question it couldn't answer, then add your answer to profile.yaml:
       custom:
         - match: part of the question text
           answer: your answer
+
+For questions like "Why do you want to join us?", the review sheet has a draft for you to rewrite
+(if you added an API key). The tool never sends a draft as it is. To save your version for one
+company, add a `company: Figma` line to the entry.
 
 Run it again — that question is solved forever, for every company that asks it.
 

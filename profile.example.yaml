@@ -49,11 +49,14 @@ eeoc:                              # null = "decline to self-identify" wherever 
   self_id_misc: null
 
 answers:
-  why_company_template: "TODO: 2-3 sentences in your voice; the AI adapts them per company"
+  why_company_template: "TODO: 2-3 sentences in your voice; AI drafts follow your voice"
   design_systems_summary: "TODO: rename for your specialty; a short paragraph about your strongest work"
   custom:                          # fixed answers for questions that keep appearing.
     - match: example question phrase     # part of the question, case-insensitive
       answer: your answer
+    # - company: Figma                   # optional: use this answer for one company only
+    #   match: why do you want to join
+    #   answer: "Your own words"
 
 search:                            # used by discover.py to find roles that fit YOU
   # Plain words — pick the lines that describe you, delete the rest.
