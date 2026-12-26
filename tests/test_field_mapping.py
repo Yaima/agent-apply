@@ -81,6 +81,11 @@ class TestMapField(unittest.TestCase):
                             ("How did you hear about Acme?", ["Company Website"])):
             self.assertEqual(map_field(mk("text", label), self.profile), (want, "profile"), label)
 
+    def test_portfolio_and_password_in_one_box(self):
+        self.profile["candidate"].update(website="https://s.example", portfolio_password="pw")
+        self.assertEqual(map_field(mk("text", "Portfolio + Password *"), self.profile), ("https://s.example (password: pw)", "profile"))
+        self.assertEqual(map_field(mk("text", "Portfolio password"), {"candidate": {"portfolio_password": "pw"}}), ("pw", "profile"))
+
     def test_word_terms_does_not_turn_sponsorship_into_consent(self):
         self.profile["work"]["requires_sponsorship"] = False
         f = mk("select", "Do you require visa sponsorship under the terms of this role?", options=[("Yes", 1), ("No", 0)])

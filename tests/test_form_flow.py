@@ -119,6 +119,14 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         r = await self.fill(html, questions=[q], profile={"eeoc.race_ethnicity": "Asian"})
         self.assertEqual((r["reason"], await self.value()), ("required-fields-unresolved", ""))
 
+    async def test_question_revealed_by_an_answer_is_filled(self):
+        hispanic = select("Are you Hispanic/Latino? *", "Yes", "No").replace("<select id=q", "<select id=q onchange='show()'")
+        reveal = ("<div id=more></div><script>function show() { more.innerHTML = '<label for=race>Race *</label>"
+                  "<select id=race required><option value=>Select</option><option>White</option><option>Asian</option></select>' }</script>")
+        q = Question("race", "Race", "multi_value_single_select", True, ["White", "Asian"])
+        r = await self.fill(hispanic + reveal, questions=[q], profile={"eeoc.hispanic_latino": "No", "eeoc.race_ethnicity": "Asian"})
+        self.assertEqual((r["status"], r["not_found_on_page"], await self.value("#race")), ("dry-run-ok", [], "Asian"))
+
     async def test_required_checkbox_question_is_no_longer_skipped(self):
         boxes = "".join(f"<label><input type=checkbox name='question_2[]' value={i}>{t}</label>" for i, t in enumerate(("Website", "Friend")))
         q = Question("question_2", "How did you hear about us?", "multi_value_multi_select", True, ["Website", "Friend"])
@@ -189,6 +197,11 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
     async def test_required_cover_letter_still_stops(self):
         r = await self.fill("<div><label for=c>Cover letter *</label><input type=file id=c required></div>")
         self.assertEqual(r["reason"], "required-fields-unresolved")
+
+    async def test_upload_known_only_by_its_id(self):
+        r = await self.fill("<div><label for=cover_letter>Attach</label><input type=file id=cover_letter></div>")
+        self.assertEqual(r["status"], "dry-run-ok")
+        self.assertEqual(await self.page.evaluate("cover_letter.files.length"), 0)
 
     async def test_attach_button_label_uses_its_section(self):
         r = await self.fill("<div><p>Cover Letter</p><div><label for=c>Attach</label><input type=file id=c></div></div>")

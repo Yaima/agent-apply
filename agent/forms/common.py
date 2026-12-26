@@ -169,6 +169,9 @@ def map_field(f: Field, profile: dict):
         if kind is None: return (None, "file-missing")
         p = get(profile, "candidate.resume_path" if kind == "resume" else "candidate.cover_letter_path")
         return (p, "profile") if p and Path(p).exists() else (None, "file-missing")
+    if re.search(r"portfolio\W{0,3}(and|with)?\W{0,3}password", lab) and get(profile, "candidate.website"):
+        link, pw = get(profile, "candidate.website"), get(profile, "candidate.portfolio_password")
+        return (f"{link} (password: {pw})" if pw else str(link), "profile")   # "Portfolio + Password" wants both
     if not essay:
         for rx, path in H:
             if re.search(rx, lab):

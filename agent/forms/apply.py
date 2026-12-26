@@ -193,9 +193,20 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
             await page.screenshot(path=screenshot_path, full_page=True)
             return {"status": "exception", "reason": "no-application-form", "detail": f"{len(fields)} fields found at {page.url}"}
     questions = await get_questions([page.url, url], await page.content()) if get_questions and ats == "greenhouse" else []
-    fields, missing = greenhouse.attach(fields, questions, common.checkbox_group) if questions else (fields, [])
-    filled, unmapped, min_conf = await fill_fields(page, fields, profile, job)
-    info = {"form_definition": bool(questions), "not_found_on_page": missing}
+    has_definition = bool(questions)
+    filled, unmapped, min_conf, missing, known = [], [], 1.0, [], set()
+    for _ in range(3):   # an answer can reveal another question, e.g. Race after Hispanic/Latino = No
+        fields = [f for f in fields if (f.dom_id or f.name, f.label, f.kind) not in known]
+        if not fields: break
+        known |= {(f.dom_id or f.name, f.label, f.kind) for f in fields}
+        if questions:
+            fields, missing = greenhouse.attach(fields, questions, common.checkbox_group)
+            done = {f.key for f in fields}
+            questions = [q for q in questions if q.name not in done]
+        done = await fill_fields(page, fields, profile, job)
+        filled += done[0]; unmapped += done[1]; min_conf = min(min_conf, done[2])
+        fields = await common.discover(page)
+    info = {"form_definition": has_definition, "not_found_on_page": missing}
     await page.screenshot(path=screenshot_path, full_page=True)
     if unmapped and (not live or review_pause is None or (ats in INVISIBLE_CAPTCHA_ATS and not allow_flagged)):
         return {"status": "exception", "reason": "required-fields-unresolved",
