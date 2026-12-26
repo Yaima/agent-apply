@@ -22,7 +22,7 @@ def _todo(a, company):
     why = escape(a["answer"].removeprefix("needs human: "))
     out = f'<li>{escape(a["question"])}<br><span class="muted">{why}</span>'
     if a.get("draft"):
-        saved = yaml.safe_dump([{"company": company, "match": re.escape(a["question"].strip(" *")), "answer": "TODO your version"}],
+        saved = yaml.safe_dump([{"company": company, "match": re.escape(a["question"].strip(" *")).replace("\\ ", " "), "answer": "TODO your version"}],
                                sort_keys=False, allow_unicode=True, width=10**6)
         out += (f'<p class="draft">{escape(a["draft"])}</p><span class="muted">Based on:</span>'
                 + "".join(f"<blockquote>{escape(q)}</blockquote>" for q in a["quotes"])
