@@ -56,6 +56,13 @@ class TestLiveness(unittest.TestCase):
     def test_redirect_to_a_greenhouse_posting_is_live(self):
         self.assertEqual(check("https://jobs.acme.com/x/6188244", 200, "https://job-boards.greenhouse.io/acme/jobs/6188244"), "live")
 
+    def test_link_to_a_job_list_is_not_a_live_posting(self):
+        for start, end in (("https://jobs.acme.com/", "https://job-boards.greenhouse.io/acme"),
+                           ("https://acme.com/careers", "https://acme.ai/careers/listings"),
+                           ("https://acme.com/jobs/results/?q=ux", "https://acme.com/jobs/results/?q=ux")):
+            self.assertEqual(check(start, 200, end), "job-list", start)
+        self.assertEqual(check("https://acme.com/careers?gh_jid=8143982", 200, "https://acme.com/careers?gh_jid=8143982"), "live")
+
     def test_messages_inside_scripts_do_not_count(self):
         self.assertEqual(check("https://x/jobs/100001", 200, "https://x/jobs/100001",
                                "<script>msg={gone:'This job is no longer available'}</script><h1>Designer</h1>"), "live")

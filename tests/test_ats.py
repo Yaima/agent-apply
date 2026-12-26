@@ -17,6 +17,9 @@ class TestClassify(unittest.TestCase):
         self.assertEqual(classify("https://x.example/apply", html="<a>myworkdayjobs.com</a>"), "workday")
         self.assertEqual(classify("https://x.example", final_url="https://y.greenhouse.io/z"), "greenhouse")
 
+    def test_greenhouse_job_id_on_a_company_page(self):
+        self.assertEqual(classify("https://app.careerpuck.com/job-board/acme/job/8908003002?gh_jid=8908003002"), "greenhouse")
+
     def test_unknown_is_custom(self):
         self.assertEqual(classify("https://careers.salesforce.com/en/jobs/jr1"), "custom")
 
@@ -35,6 +38,11 @@ class TestRewrite(unittest.TestCase):
         out = rewrite("https://careers.roblox.com/jobs/4567890")
         self.assertIn("greenhouse.io", out)
         self.assertIn("4567890", out)
+
+    def test_query_string_does_not_corrupt_the_job_id(self):
+        for site, board in (("careers.roblox.com", "roblox"), ("www.pinterestcareers.com", "pinterest")):
+            self.assertEqual(rewrite(f"https://{site}/jobs/8143982?gh_jid=8143982"),
+                             f"https://boards.greenhouse.io/embed/job_app?for={board}&token=8143982")
 
     def test_passthrough_when_no_rule(self):
         url = "https://job-boards.greenhouse.io/figma/jobs/1"

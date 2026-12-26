@@ -59,6 +59,11 @@ class Tracker:
         self.sh.cell(r, COLS["status"]).value = "Posting closed"
         self.save()
 
+    def clear_closed(self, r):
+        """Undo an earlier "Posting closed" once the posting turns out to be open."""
+        if self.sh.cell(r, COLS["status"]).value == "Posting closed":
+            self.sh.cell(r, COLS["status"]).value = None
+
     def mark_needs_check(self, r, detail=""):
         # the form was submitted but no confirmation was seen — mark Applied? non-empty so the
         # row is never auto-resubmitted, and flag it for the human to verify.

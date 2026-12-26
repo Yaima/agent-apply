@@ -135,7 +135,7 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["status"], "submitted")
 
     # --- finding the form from a company career page ---
-    async def visit(self, landing, form_at):
+    async def visit(self, landing, form_at, role="R"):
         form = f"<form><label for=e>Email *</label><input id=e type=email><label for=r>Resume *</label><input type=file id=r>{SUBMIT}</form>"
 
         async def serve(route):
@@ -143,10 +143,28 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
             await route.fulfill(body=form if form_at in url else landing if "careers.test" in url else "", content_type="text/html")
         await self.page.context.route("**/*", serve)
         return await flow.run(self.page, "https://careers.test/x?gh_jid=123456", "greenhouse", self.profile,
-                              {"company": "T", "role": "R"}, os.path.join(self.dir.name, "s.png"), form_timeout=1000)
+                              {"company": "T", "role": role, "url": "https://careers.test/x"},
+                              os.path.join(self.dir.name, "s.png"), form_timeout=1000)
 
     async def test_apply_link_that_opens_a_new_tab(self):
         r = await self.visit("<a href='https://forms.test/apply' target=_blank>Apply now</a>", "forms.test")
+        self.assertEqual(r["status"], "dry-run-ok")
+
+    async def test_page_for_another_job_is_left_alone(self):
+        page = "<h1>2027 Co-op Program</h1><a href='https://forms.test/apply'>Apply now</a>"
+        r = await self.visit(page, "forms.test", role="Sr. UX Designer, Design Systems")
+        self.assertEqual(r["reason"], "different-page")
+        self.assertEqual(self.page.url, "https://careers.test/x?gh_jid=123456")
+
+    async def test_list_with_several_apply_links_is_not_followed(self):
+        page = ("<h1>UX Designer</h1><a href='https://forms.test/1'>Apply now</a><br><a href='https://forms.test/2'>Apply now</a>")
+        r = await self.visit(page, "forms.test", role="UX Designer")
+        self.assertEqual(r["reason"], "no-application-form")
+        self.assertEqual(self.page.url, "https://careers.test/x?gh_jid=123456")
+
+    async def test_matching_posting_is_followed(self):
+        page = "<h1>Senior UX Designer, Design Systems</h1><a href='/supply'>Supply chain</a><a href='https://forms.test/apply'>Apply now</a>"
+        r = await self.visit(page, "forms.test", role="Sr. UX Designer, Design Systems (contract)")
         self.assertEqual(r["status"], "dry-run-ok")
 
     async def test_form_frame_that_loads_late(self):
@@ -216,6 +234,14 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
             await page.click("button"); return "submit"
         r = await self.fill(live=True, review=review)
         self.assertEqual(r["status"], "submitted")
+
+
+class TestNamesRole(unittest.TestCase):
+    def test_similar_titles_are_different_jobs(self):
+        role = "Principal Product Designer, Visual Systems"
+        self.assertTrue(flow.names_role(role, ["Careers", "Principal Product Designer, Visual Systems | Acme"]))
+        self.assertFalse(flow.names_role(role, ["Principal Product Designer, Social"]))
+        self.assertIsNone(flow.names_role("(added by URL — title on posting)", ["Anything"]))
 
 
 if __name__ == "__main__":

@@ -34,8 +34,14 @@ def _closed_reason(url, r):
     said = CLOSED_RX.search(re.sub(r"\s+", " ", text))
     return f'the page says "{said.group(0)}"' if said else None
 
+def _is_job_list(url):
+    """True when an address is a company's list of jobs and carries nothing that names one job."""
+    if greenhouse.is_board_home(url): return True
+    return not re.search(r"\d{5,}|[0-9a-f]{8}-[0-9a-f]{4}-", url, re.I) and \
+        bool(re.search(r"/(jobs|careers|openings|positions|listings|results|search)/?(\?|#|$)", url, re.I))
+
 def liveness(client, url):
-    """Returns (state, response, reason); state is live | closed | http-<code> | unreachable:<error>."""
+    """Returns (state, response, reason); state is live | closed | job-list | http-<code> | unreachable:<error>."""
     try:
         r = client.get(url, follow_redirects=True, timeout=15)
         why = _closed_reason(url, r)
@@ -46,6 +52,8 @@ def liveness(client, url):
         if r.status_code >= 400: return f"http-{r.status_code}", r, ""
         if ashby.is_gone(client, str(r.url)) or ashby.is_gone(client, url):
             return "closed", r, "it is not on the company's public Ashby job list"
+        if _is_job_list(str(r.url)):
+            return "job-list", r, "the link leads to a list of jobs, not to one posting"
         return "live", r, ""
     except Exception as e:
         return f"unreachable:{type(e).__name__}", None, ""
@@ -141,14 +149,14 @@ async def main():
                     bad += 1; print(f"row {r:>3}  {str(company)[:18]:18} {'no-url':11} {str(role)[:42]}"); continue
                 state, _, why = liveness(client, rewrite(url))
                 if state == "live":
-                    live += 1; tag = "live"
+                    live += 1; tr.clear_closed(r); tag = "live"
                 elif state == "closed":
                     closed += 1; tr.mark_closed(r); tag = "CLOSED"; role = f"{str(role)[:42]} — {why}"
                 else:
-                    bad += 1; tag = state
+                    bad += 1; tag = state; role = f"{str(role)[:42]} — {why}" if why else role
                 print(f"row {r:>3}  {str(company)[:18]:18} {tag:11} {str(role)[:110]}")
         tr.save()
-        print(f"\n{len(rows)} unapplied rows checked: {live} live, {closed} closed (marked), {bad} unreachable/no-url\n-> {out}")
+        print(f"\n{len(rows)} unapplied rows checked: {live} live, {closed} closed (marked), {bad} unclear (job list, unreachable or no link)\n-> {out}")
         return
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=not args.headed)
@@ -168,6 +176,9 @@ async def main():
                 state, resp, why = liveness(client, url)
                 if state == "closed":
                     tr.mark_closed(r); print(f"row {r:>3} {company} — closed: {why}"); continue
+                if state == "job-list":
+                    tr.mark_exception(r, company, role, url, state, f"{why}: {resp.url}")
+                    print(f"row {r:>3} {company} — {why}: {resp.url}"); continue
                 if state != "live":
                     tr.mark_exception(r, company, role, url, "unreachable", f"{state} {why}".strip())
                     print(f"row {r:>3} {company} — couldn't open the posting ({state}) {why}".rstrip()); continue
@@ -199,7 +210,7 @@ async def main():
                     if ats not in AUTOMATABLE:       # true manual ATS, no assist → Exceptions
                         tr.mark_exception(r, company, role, url, f"manual-ats:{ats}",
                                           "platform prohibits automation; apply by hand" if ats == "linkedin" else "")
-                        print(f"row {r:>3} {company} — {ats}, routed to Exceptions"); continue
+                        print(f"row {r:>3} {company} — {ats} site, routed to Exceptions: {resp.url}"); continue
                     # else: v3 (Ashby) without --assist → fall through to automated fill-for-reference (never submits)
                 page = await ctx.new_page()
                 shot = f"logs/row{r}_{company.replace(' ','_')}.png"
@@ -216,7 +227,7 @@ async def main():
                     return "skip" if ans.strip().lower() in ("s", "skip", "n") else "submit"
                 try:
                     res = await flow.run(page, str(resp.url), ats, profile,
-                                         {"company": company, "role": role}, shot, live=args.live,
+                                         {"company": company, "role": role, "url": role_url}, shot, live=args.live,
                                          pause_for_human=pause if (args.live and args.headed) else None,
                                          review_pause=review if (args.live and args.headed) else None,  # always: a human confirms every submit
                                          allow_flagged=args.allow_flagged,

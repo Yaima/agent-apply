@@ -53,6 +53,14 @@ class TestTracker(unittest.TestCase):
         sh = load_workbook(self.path)["Job Tracker"]
         self.assertIn("closed", str(sh.cell(2, COLS["status"]).value).lower())
 
+    def test_reopened_posting_loses_its_closed_mark(self):
+        self.tr.mark_closed(2)
+        self.tr.clear_closed(2)
+        self.assertIsNone(self.tr.sh.cell(2, COLS["status"]).value)
+        self.tr.sh.cell(4, COLS["status"]).value = "my own note"
+        self.tr.clear_closed(4)
+        self.assertEqual(self.tr.sh.cell(4, COLS["status"]).value, "my own note")
+
     def test_exceptions_sheet_created(self):
         self.tr.mark_exception(2, "Figma", "Designer", "https://x", "login-wall", "detail")
         self.assertIn("Exceptions", load_workbook(self.path).sheetnames)

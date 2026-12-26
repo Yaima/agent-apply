@@ -7,25 +7,62 @@ INVISIBLE_CAPTCHA_ATS = {"ashby"}
 SUBMIT_RX = re.compile(r"submit application|submit|apply now|send application", re.I)
 CONFIRM_RX = re.compile(r"thank you|application (was )?(submitted|received)|we('| ha)ve received", re.I)
 
-async def goto_application(page, url, ats):
+_HEADINGS = """() => [document.title, ...[...document.querySelectorAll('h1, h2')].map(e => e.innerText)]
+  .map(t => (t || '').replace(/\\s+/g, ' ').trim()).filter(Boolean)"""
+# Visible Apply controls. A link's address is given unless it only moves within the page.
+_APPLY = """() => [...document.querySelectorAll('a, button')].flatMap((e, i) => {
+  const r = e.getBoundingClientRect(), text = (e.innerText || '').trim();
+  if (r.width < 2 || r.height < 2 || !/^apply(\\s+(now|here|today|online|for|to)\\b.*)?$/i.test(text)) return [];
+  e.dataset.aaApply = i;
+  const here = location.href.split('#')[0];
+  const href = e.tagName === 'A' && /^http/.test(e.href) && e.href.split('#')[0] !== here ? e.href : '';
+  return [{ i, href }];
+})"""
+_SHORT = {"sr": "senior", "jr": "junior", "mgr": "manager", "eng": "engineer"}
+
+def _words(text):
+    text = re.sub(r"\([^)]*\)", " ", text or "")       # "(6-mo contract)" and similar notes in the tracker
+    return {_SHORT.get(w, w) for w in re.findall(r"[a-z0-9]{2,}", text.lower())} - {"and", "of", "the", "for", "amp"}
+
+def names_role(role, headings):
+    """Does one of the page's headings name this role? None when the tracker has no usable title."""
+    want = set() if str(role or "").startswith("(added by URL") else _words(str(role or ""))
+    if not want: return None
+    return any(len(want & _words(h)) >= 0.8 * len(want) for h in headings)
+
+def _job_ids(url):
+    return set(re.findall(r"\d{6,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", url or "", re.I))
+
+async def _is_this_job(page, job):
+    """The page is the tracker row's posting: same job id in the address, or a heading that names the role."""
+    if _job_ids(job.get("url")) & _job_ids(page.url): return True
+    return names_role(job.get("role"), await page.evaluate(_HEADINGS)) is not False
+
+async def goto_application(page, url, ats, job):
+    """Open the posting and go to its form. Returns False, having followed nothing, when the
+    page is some other job or a list of jobs."""
     if ats == "ashby" and "ashbyhq.com" in url and not url.rstrip("/").endswith("/application"):
         url = url.rstrip("/") + "/application"
     await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    await page.wait_for_timeout(2500)
+    for _ in range(3):                    # career pages often draw their headings late
+        await page.wait_for_timeout(2500)
+        if await _is_this_job(page, job): break
+    else:
+        return False
+    if _is_form(await common.discover(page)): return True
     # Lever and many Greenhouse pages need a click-through to the form
-    for sel in ('a:has-text("Apply for this job")', 'a:has-text("Apply")',
-                'button:has-text("Apply")', '[data-qa="btn-apply"]'):
-        loc = page.locator(sel).first
-        try:
-            if await loc.count() and await loc.is_visible():
-                href = await loc.evaluate("e => e.tagName === 'A' && e.target && e.target !== '_self' ? e.href : ''")
-                if href.startswith("http"):     # would open a new tab, which this page never sees
-                    await page.goto(href, wait_until="domcontentloaded", timeout=45000)
-                else:
-                    await loc.click()
-                await page.wait_for_timeout(2500); break
-        except Exception:
-            pass
+    found = await page.evaluate(_APPLY)
+    links = {c["href"] for c in found if c["href"]}
+    if len(links) > 1:                    # Apply links to several jobs: only this job's own will do
+        ids = _job_ids(job.get("url"))
+        links = {h for h in links if ids & _job_ids(h)}
+        if len(links) != 1: return True   # stay here; the caller reports that no form was found
+    if links:
+        await page.goto(links.pop(), wait_until="domcontentloaded", timeout=45000)
+    elif found:
+        await page.locator(f'[data-aa-apply="{found[0]["i"]}"]').click()
+    if found: await page.wait_for_timeout(2500)
+    return True
 
 async def detect_blockers(page):
     cap = page.locator('iframe[src*="recaptcha"]:visible, iframe[src*="hcaptcha"]:visible, .h-captcha:visible, .g-recaptcha:visible')
@@ -127,7 +164,10 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
               get_questions=None, form_timeout=8000):
     """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped).
     get_questions(urls, html) reads a Greenhouse posting's published form; without it, labels decide."""
-    await goto_application(page, url, ats)
+    if not await goto_application(page, url, ats, job):
+        await page.screenshot(path=screenshot_path, full_page=True)
+        return {"status": "exception", "reason": "different-page",
+                "detail": f"the page doesn't name this role: {(await page.title())[:80]!r} at {page.url}"}
     body = await page.content()
     if re.search(r"sign in to apply|log in to apply", body[:5000], re.I):
         return {"status": "exception", "reason": "login-wall", "detail": page.url}

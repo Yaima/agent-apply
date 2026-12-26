@@ -18,9 +18,9 @@ DOMAIN = {
 AUTOMATABLE = {"greenhouse", "lever", "ashby"}
 RECAPTCHA_V3 = {"ashby"}  # invisible reCAPTCHA v3: fill for reference, never auto-submit; apply by hand
 
-REWRITES = [
-    (re.compile(r"https?://careers\.roblox\.com/jobs/(\d+)"), r"https://boards.greenhouse.io/embed/job_app?for=roblox&token=\1"),
-    (re.compile(r"https?://www\.pinterestcareers\.com/jobs/(\d+)"), r"https://boards.greenhouse.io/embed/job_app?for=pinterest&token=\1"),
+REWRITES = [  # each pattern takes the whole address: a leftover ?gh_jid=... would corrupt the new one
+    (re.compile(r"https?://careers\.roblox\.com/jobs/(\d+).*"), r"https://boards.greenhouse.io/embed/job_app?for=roblox&token=\1"),
+    (re.compile(r"https?://www\.pinterestcareers\.com/jobs/(\d+).*"), r"https://boards.greenhouse.io/embed/job_app?for=pinterest&token=\1"),
 ]
 def rewrite(url: str) -> str:
     for rx, rep in REWRITES:
@@ -32,6 +32,8 @@ def classify(url: str, html: str = "", final_url: str = "") -> str:
     dom = urlparse(url).netloc
     if dom in DOMAIN:
         return DOMAIN[dom]
+    if re.search(r"[?&]gh_jid=\d", f"{url} {final_url or ''}"):
+        return "greenhouse"               # Greenhouse's own job id, used on company career pages
     for name, rx in MARKERS:
         if rx.search(final_url or "") or rx.search(html or ""):
             return name
