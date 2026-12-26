@@ -1,6 +1,6 @@
 playwright>=1.44
 httpx
 openpyxl
-anthropic
+anthropic>=2.25,<3
 pyyaml
 python-dotenv

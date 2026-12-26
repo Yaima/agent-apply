@@ -3,7 +3,9 @@ Degrades gracefully when ANTHROPIC_API_KEY is absent (heuristics-only mode)."""
 import base64, json, os
 from pathlib import Path
 
-MODEL = "claude-sonnet-4-6"
+MODEL = "claude-opus-5-6"
+PRICE = {"input_tokens": 4, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 0.2, "output_tokens": 20}  # $ per million
+spent = {"calls": 0, "usd": 0.0}
 _client = None
 _brief = None  # cached candidate brief for a discovery run
 
@@ -22,6 +24,47 @@ def _cl():
         _client = anthropic.Anthropic()
     return _client
 
+class NoAnswer(Exception):
+    """Claude gave no usable reply; the message says why."""
+
+def _ask(content, system="", schema=None, effort="medium"):
+    """One request. Returns the reply's text, or the parsed object when a schema is given."""
+    import anthropic
+    config = {"effort": effort}
+    if schema: config["format"] = {"type": "json_schema", "schema": schema}
+    try:
+        msg = _cl().beta.messages.create(
+            model=MODEL, max_tokens=16000, system=system, output_config=config,
+            messages=[{"role": "user", "content": content}],
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default")   # another model answers if a safety filter misfires
+    except anthropic.AuthenticationError:
+        raise NoAnswer("the Anthropic API key was rejected") from None
+    except anthropic.APIStatusError as e:
+        raise NoAnswer(f"Claude API error {e.status_code}: {e.message[:150]}") from None
+    except anthropic.APIConnectionError:
+        raise NoAnswer("couldn't reach the Claude API") from None
+    spent["calls"] += 1
+    spent["usd"] += sum((getattr(msg.usage, k, 0) or 0) * price for k, price in PRICE.items()) / 1e6
+    text = [b.text for b in msg.content if b.type == "text"]
+    if msg.stop_reason != "end_turn" or not text:   # refused, cut off, or never matched the schema
+        raise NoAnswer(f"no usable reply from Claude ({msg.stop_reason})")
+    if not schema: return "".join(text).strip()
+    try:
+        return json.loads(text[-1])
+    except ValueError:
+        raise NoAnswer("Claude's reply wasn't valid JSON") from None
+
+def cost_note():
+    """What this run's Claude calls cost, or "" when there were none."""
+    if not spent["calls"]: return ""
+    return f"Claude: {spent['calls']} request{'s' if spent['calls'] > 1 else ''}, about ${spent['usd']:.2f}"
+
+def _object(**props):
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+ANSWER = _object(answer={"type": ["string", "null"]}, confidence={"type": "number"}, reason={"type": "string"})
+KEEP = _object(keep={"type": "array", "items": _object(index={"type": "integer"}, reason={"type": "string"})})
+
 def _candidate(profile: dict) -> dict:
     """Candidate details that may go to the API: no passwords, no local file paths."""
     return {k: v for k, v in (profile.get("candidate") or {}).items()
@@ -35,33 +78,19 @@ def answer_question(question: str, kind: str, options: list, profile: dict, job:
         "candidate": _candidate(profile),
         "work": profile.get("work", {}),
         "canned_answers": profile.get("answers", {}),
-        "job": job,
     }
     opts = f"\nOptions (must pick exactly one): {[o for o, _ in options]}" if options else ""
-    msg = _cl().messages.create(
-        model=MODEL, max_tokens=600,
-        system=(
+    try:
+        return _ask(
+            [{"type": "text", "text": f"Profile:\n{json.dumps(ctx, default=str)}", "cache_control": {"type": "ephemeral"}},
+             {"type": "text", "text": f"Job: {json.dumps(job, default=str)}\nField type: {kind}\nQuestion: {question}{opts}"}],
             "You fill job application fields for a candidate using ONLY the provided profile. "
             "Rules: never invent employers, dates, degrees, demographics, salary, or legal status; "
-            "if the profile lacks the needed fact, return confidence 0. Short fields get short answers; "
+            "if the profile lacks the needed fact, return a null answer with confidence 0. Short fields get short answers; "
             "free-text questions get 2-4 specific sentences in first person, plain tone, no buzzwords. "
-            'Respond ONLY with JSON: {"answer": str, "confidence": 0-1, "reason": str}'
-        ),
-        messages=[{"role": "user", "content":
-            f"Profile:\n{json.dumps(ctx, default=str)}\n\nField type: {kind}\nQuestion: {question}{opts}"}],
-    )
-    txt = "".join(b.text for b in msg.content if b.type == "text")
-    try:
-        return json.loads(txt.strip().removeprefix("```json").removesuffix("```").strip())
-    except Exception:
-        return {"answer": None, "confidence": 0.0, "reason": f"unparseable: {txt[:80]}"}
-
-
-def _parse_json(txt, default):
-    try:
-        return json.loads(txt.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip())
-    except Exception:
-        return default
+            "confidence is between 0 and 1.", ANSWER)
+    except NoAnswer as e:
+        return {"answer": None, "confidence": 0.0, "reason": str(e)}
 
 
 def candidate_brief(profile: dict) -> str:
@@ -90,10 +119,9 @@ def candidate_brief(profile: dict) -> str:
         "roles/seniority, core skills/domain, and any hard constraints (location, level). "
         "Plain text, no preamble."})
     try:
-        msg = _cl().messages.create(model=MODEL, max_tokens=400,
-                                    messages=[{"role": "user", "content": content}])
-        _brief = "".join(b.text for b in msg.content if b.type == "text").strip() or json.dumps(ctx, default=str)
-    except Exception:
+        _brief = _ask(content)
+    except NoAnswer as e:
+        print(f"  note: {e}; matching on the profile text alone")
         _brief = json.dumps(ctx, default=str)
     return _brief
 
@@ -116,23 +144,16 @@ def rank_roles(items: list, brief: str, near: str = "", relocate: bool = False, 
     for start in range(0, len(items), batch):
         chunk = items[start:start + batch]
         listing = "\n".join(f"{i}. {t}  [location: {loc or 'unspecified'}]" for i, (t, loc) in enumerate(chunk))
-        msg = _cl().messages.create(
-            model=MODEL, max_tokens=1500,
-            system=("You match job postings to a candidate brief. Keep a posting only if it is a "
-                    "plausible fit for the candidate's target roles and seniority; drop unrelated "
-                    "functions and clearly wrong levels. Be inclusive on borderline role fit. "
-                    f"{loc_rule} "
-                    'Respond ONLY with JSON: {"keep": [indices], "reasons": {"index": "short why"}}'),
-            messages=[{"role": "user", "content":
-                       f"Candidate brief:\n{brief}\n\nPostings:\n{listing}"}])
-        txt = "".join(b.text for b in msg.content if b.type == "text")
-        res = _parse_json(txt, None)
-        if res is None:   # fail closed (keep none) + warn, rather than silently keeping everything unfiltered
-            print(f"  warning: LLM match response unparseable for a batch of {len(chunk)} role(s) — "
-                  f"keeping none from this batch; re-run to retry")
-            res = {"keep": [], "reasons": {}}
-        keep = set(res.get("keep", []))
-        reasons = res.get("reasons", {}) or {}
+        try:
+            res = _ask(f"Candidate brief:\n{brief}\n\nPostings:\n{listing}",
+                       "You match job postings to a candidate brief. Keep a posting only if it is a "
+                       "plausible fit for the candidate's target roles and seniority; drop unrelated "
+                       "functions and clearly wrong levels. Be inclusive on borderline role fit. "
+                       f"{loc_rule} List the postings to keep, by index, each with a short reason.", KEEP, effort="low")
+        except NoAnswer as e:   # fail closed (keep none) + warn, rather than silently keeping everything unfiltered
+            print(f"  warning: {e}; keeping none of this batch of {len(chunk)} role(s) — re-run to retry")
+            res = {"keep": []}
+        reasons = {k["index"]: k["reason"] for k in res["keep"]}
         for i, _ in enumerate(chunk):
-            out.append((i in keep, str(reasons.get(str(i), ""))))
+            out.append((i in reasons, reasons.get(i, "")))
     return out

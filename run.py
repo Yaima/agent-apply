@@ -255,6 +255,7 @@ async def main():
                     print(f"     required, but not found on the page: {label[:100]}")
                 print(json.dumps({k: v for k, v in res.items() if k != 'filled'})[:200])
         await browser.close()
+    if llm.cost_note(): print("\n" + llm.cost_note())
     print(f"\nDone. Tracker written to {out}; screenshots in logs/.")
 
 if __name__ == "__main__":

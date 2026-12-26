@@ -364,6 +364,7 @@ async def main():
         out = out.replace(".xlsx", f".rescued-{date.today().isoformat()}.xlsx")
         wb.save(out)
         print(f"(tracker was locked — open in Excel? — saved this run to {out} instead)")
+    if llm.cost_note(): print(llm.cost_note())
     print(f"\n{added} rows appended -> {out}. Apply with: python run.py --tracker {args.tracker} --company <name>")
 
 if __name__ == "__main__":
