@@ -1,7 +1,7 @@
 """Tracker: row selection (no double-apply), the submitted-but-unconfirmed guard, backups."""
 import os, shutil, tempfile, unittest
 from openpyxl import Workbook, load_workbook
-from agent.tracker import Tracker, backup, COLS
+from agent.tracker import column, Tracker, backup, COLS
 
 
 def make_tracker(rows):
@@ -53,9 +53,25 @@ class TestTracker(unittest.TestCase):
         sh = load_workbook(self.path)["Job Tracker"]
         self.assertIn("closed", str(sh.cell(2, COLS["status"]).value).lower())
 
+    def test_reopened_posting_loses_its_closed_mark(self):
+        self.tr.mark_closed(2)
+        self.tr.clear_closed(2)
+        self.assertIsNone(self.tr.sh.cell(2, COLS["status"]).value)
+        self.tr.sh.cell(4, COLS["status"]).value = "my own note"
+        self.tr.clear_closed(4)
+        self.assertEqual(self.tr.sh.cell(4, COLS["status"]).value, "my own note")
+
     def test_exceptions_sheet_created(self):
         self.tr.mark_exception(2, "Figma", "Designer", "https://x", "login-wall", "detail")
         self.assertIn("Exceptions", load_workbook(self.path).sheetnames)
+
+
+class TestColumn(unittest.TestCase):
+    def test_added_after_the_last_heading_once(self):
+        for width, want in ((16, 18), (17, 18), (20, 21)):
+            sh = Workbook().active
+            sh.append(["h"] * width)
+            self.assertEqual((column(sh, "Posted"), column(sh, "Posted"), sh.cell(1, want).value), (want, want, "Posted"))
 
 
 class TestBackup(unittest.TestCase):

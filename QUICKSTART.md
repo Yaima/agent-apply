@@ -8,7 +8,7 @@ Total setup: ~20 minutes, once.
 - A Mac (Windows works too; commands differ slightly — ask any AI assistant to translate)
 - Python 3.11 or newer: download from python.org → Downloads → install like any app
 - An Anthropic API key (console.anthropic.com → API Keys) — lets the tool match roles to
-  your résumé and answer written questions like "Why this company?" in YOUR words.
+  your résumé, answer factual questions from it, and draft replies to "Why this company?".
   Everything still works without it (simpler keyword matching instead)
 - Your resume as a PDF
 
@@ -16,10 +16,13 @@ Total setup: ~20 minutes, once.
 Open Terminal (Mac: press Cmd+Space, type "terminal", Enter). Then:
 
     cd ~/Downloads/agent-apply        # or wherever you unzipped this folder
+    python3 -m venv .venv
+    source .venv/bin/activate
     python3 -m pip install -r requirements.txt
     python3 -m playwright install chromium
 
-If you see "pip: command not found", run:  python3 -m ensurepip --upgrade  and retry.
+In every new Terminal window, run the `cd` and `source .venv/bin/activate` lines again before
+using the tool. After downloading a newer version of the tool, run the two install lines again.
 
 ## Tell it who you are
 1. In the agent-apply folder, copy `profile.example.yaml`, rename the copy `profile.yaml`.
@@ -27,9 +30,13 @@ If you see "pip: command not found", run:  python3 -m ensurepip --upgrade  and r
 3. Replace every TODO with your real info. Rules of thumb:
    - Keep the exact spacing/indentation you see. Spaces only, never Tab.
    - If an answer contains a colon ( : ), wrap the whole answer in "double quotes".
+   - `work_authorization` and `requires_sponsorship` are about the US. For jobs in other
+     countries, add your answers under `other_countries`, or the tool leaves those questions to you.
    - Anything you leave as `null` will be answered "decline to self-identify" on
      forms, or skipped. The tool NEVER guesses demographics, salary, or visa status.
 4. Put your resume PDF in the `resume/` folder and set `resume_path` to its name.
+5. If you have an Anthropic API key, copy `.env.example`, rename the copy `.env`, and paste
+   the key after `ANTHROPIC_API_KEY=`.
 
 ## Starting from zero — no spreadsheet yet?
 You don't need one. Name a file that doesn't exist and list any companies you'd want —
@@ -53,8 +60,9 @@ to research openings for your roles, seniority, and location, then paste the URL
     python3 run.py
 
 It finds your spreadsheet, checks which jobs are still open, fills each form, and
-saves a screenshot in the `logs/` folder. Open a few screenshots — that's exactly
-what would be sent. Jobs it can't handle go to the "Exceptions" tab of your
+saves a screenshot in the `logs/` folder. Open a few screenshots — that's what the form
+would say, except that a dry run doesn't attach your resume. Then open `logs/review.html`: it
+lists every answer, where it came from, and what still needs you. Jobs it can't handle go to the "Exceptions" tab of your
 tracker — that's your apply-by-hand list.
 
 ## When it says "required-fields-unresolved"
@@ -66,7 +74,14 @@ read the question it couldn't answer, then add your answer to profile.yaml:
         - match: part of the question text
           answer: your answer
 
+For questions like "Why do you want to join us?", the review sheet has a draft for you to rewrite
+(if you added an API key). The tool never sends a draft as it is. To save your version for one
+company, add a `company: Figma` line to the entry.
+
 Run it again — that question is solved forever, for every company that asks it.
+
+Consent boxes (for example, for demographic data), arbitration agreements, and work questions
+about countries you haven't covered are always left for you.
 
 ## Apply for real (you press the final button, every time)
     python3 run.py --live --headed --limit 3
@@ -76,7 +91,9 @@ by hand, then press Enter to submit — or type `s` and Enter to skip that one. 
 is always yours** — there is no auto-submit, so a mistake can't go out without you seeing it. (`--live` requires
 `--headed` for exactly this reason.) Apply to specific companies with
 `--company google,roblox`, or leave it off to work your whole list.
-When a form shows an "I'm not a robot" checkbox, click it before pressing Enter.
+If a required question couldn't be answered, the tool lists it when it stops: complete it in
+the browser before pressing Enter. If the form has an "I'm not a robot" checkbox, the tool stops
+once more after your review so you can click it.
 Some companies (those on the "Ashby" system, like OpenAI) use an invisible bot
 check that rejects automated submits — the tool fills those for you but tells you
 to submit them yourself in your normal browser. That's expected, not a failure. Start with 3,
@@ -87,6 +104,9 @@ spreadsheet row says "Applied".
 ## Check your list / mark things by hand (no browser)
     python3 run.py --check                          # which postings are still live? marks dead ones "closed"
     python3 run.py --mark applied --rows 42          # you applied yourself — record it (also: closed, skip)
+Besides live and closed, `--check` can say `job-list` (your link opens a list of jobs, so
+replace it with the job's own link) or `unreachable` / `http-…` (it couldn't tell, so check by
+hand). If a job marked closed is open again, the mark is removed.
 Both respect `--company` and `--rows` so you can scope them.
 
 ## The companies you finish by hand (Workday, Google, Apple, Ashby...)
@@ -104,14 +124,36 @@ Then work it with assist mode (above) — you sign in, the tool types.
 ## Find new openings at companies you care about
     python3 discover.py --tracker YOUR_SPREADSHEET.xlsx --companies "figma, roblox, notion"
 
-New matching roles get added to your spreadsheet, ready for the next run.
+New matching roles from the last 30 days get added to your spreadsheet, with the date posted and
+the pay when the company gives them. For older ones too, add `--max-age-days 0`.
 
-## Your data stays on your machine
-Your `profile.yaml`, `.env` key, trackers (`*.xlsx`), `resume/`, `logs/`, and `backups/`
-are all git-ignored — if you publish or share this folder, none of your personal data
-goes with it. Only the code and the blank `profile.example.yaml` template are shared.
+## Ask for a referral first
+Download your connections from LinkedIn (Settings > Data privacy > Get a copy of your data), put
+`Connections.csv` in this folder, and set `connections_csv: Connections.csv` under `referrals:` in
+your profile. The tool then tells you when you know someone at a company. Press r to set the job
+aside for a week while you ask.
+
+## Two people, one tool
+Each person gets a folder, so profiles, resumes and spreadsheets never mix:
+
+    mkdir -p people/sam/resume
+    cp profile.example.yaml people/sam/profile.yaml
+
+Fill in that profile, put their resume in `people/sam/resume/`, and add `--person sam` to every
+command, for example `python3 run.py --person sam`. Your own files can stay where they are.
+
+## Where your data goes
+Your `profile.yaml`, `.env` key, trackers (`*.xlsx`), `people/`, `resume/`, `logs/`, and `backups/` are
+git-ignored, so publishing this folder with git leaves them out. Copying or zipping the folder
+does not: remove them first. Screenshots in `logs/` can show your personal details and your
+portfolio password.
+
+If you add an Anthropic API key, parts of your profile and your resume are sent to Claude to
+match jobs and write answers. Your demographic answers and portfolio password are not, as long as
+you keep them in their own fields. The README lists exactly what is sent. Without a key, nothing is.
+And of course, applications you submit go to the companies.
 
 ## When something breaks
 Copy the red error text and paste it to Claude (claude.ai) with "this is from the
-agent-apply job tool" — the README in this folder gives it everything it needs to
-help you. That's literally how this tool was built and debugged.
+agent-apply job tool". Remove personal details first. The README in this folder explains how
+the tool works.

@@ -18,9 +18,16 @@ run.py            apply loop: liveness → classify ATS → fill → human-revie
                   Also --check (liveness sweep) and --mark (manual status), no browser
 agent/ats.py      ATS detection from URL/HTML; AUTOMATABLE and RECAPTCHA_V3 sets
 agent/forms/      snapshot.js/retag.js discover form fields; common.py maps fields ↔ profile
-                  (sensitive fields never guessed); apply.py runs the fill+submit flow
+                  (sensitive fields never guessed); match.py picks the one option that states
+                  your answer, or none; apply.py runs the fill+submit flow
 agent/llm.py      Claude helpers: résumé-aware role ranking + free-text answers,
                   key-gated with graceful keyword fallback
+agent/person.py   --person: one folder each for people who share the tool
+agent/referrals.py  people you know at a company, from your LinkedIn export or profile
+agent/review.py   the review sheet: every answer, its source, and what is left for you
+agent/ashby.py    checks whether a posting is still on a company's public Ashby job list
+agent/greenhouse.py  reads the application form Greenhouse publishes for a posting and
+                  ties its questions to the fields on the page
 agent/tracker.py  the .xlsx read/write, status marks, and backups/
 profile.yaml      who you are (gitignored); profile.example.yaml is the template
 ```
@@ -46,13 +53,17 @@ profile.yaml      who you are (gitignored); profile.example.yaml is the template
 ## Tracker schema (sheet must be named "Job Tracker")
 Columns by position: A `#`, B `Company`, C `Role`, D `Level`, E `Address`, F `City`,
 G `Mode`, H `Approx Mi`, I `Caltrain`, J `Salary`, **K `Application URL`**, L `Notes`,
-M `Status`, N `Applied?`, O `Date`, P `Follow-up`. The agent reads K, writes M–P.
+M `Status`, N `Applied?`, O `Date`, P `Follow-up`, Q `ATS`. The agent reads K, writes M–P.
+A `Posted` column (the posting's date) is added after these if the sheet has none.
 Rows with anything in `Applied?` are never re-attempted.
 
 ## Setup
-    pip install -r requirements.txt
+    python3 -m venv .venv && source .venv/bin/activate   # activate again in each new Terminal window
+    pip install -r requirements.txt                      # run again after updating the code
     python -m playwright install chromium
-    export ANTHROPIC_API_KEY=...        # résumé-aware matching (--match llm), --near, free-text answers
+    cp .env.example .env                # then add ANTHROPIC_API_KEY: résumé-aware matching, --near, free-text answers
+
+`.env` is read from the project folder. A key already set in your shell takes priority.
 
 Copy `profile.example.yaml` → `profile.yaml` and fill it in. Hard rules the agent
 enforces, in your favor:
@@ -60,6 +71,11 @@ enforces, in your favor:
   profile. Missing → the form's "decline to self-identify" option; no decline
   option → Exceptions. The LLM never guesses these, and never invents employers,
   dates, or facts.
+- A stored answer is selected only when exactly one option clearly states it. No match,
+  or more than one, → left for you.
+- On Greenhouse postings, the tool first reads the form Greenhouse publishes: the exact
+  questions, which are required, and their options. If that can't be read, it falls back to
+  the labels on the page and says so. Required questions it can't find on the page are listed.
 - `start_in_days: 14` computes "available from <date>" at run time — no stale dates.
 - `answers.custom` is a no-code answer map: when a run reports an unresolved
   question, add `{match: "phrase from the question", answer: "..."}` and re-run.
@@ -67,7 +83,18 @@ enforces, in your favor:
   their posted policy asks candidates not to use AI on applications) entirely to
   the Exceptions tab; a page-text detector catches other companies' AI policies.
 - Dry-run is the default. `--live` refuses to start while the profile has TODOs,
-  and `policy.max_per_run` caps submissions per invocation.
+  and `policy.max_per_run` caps the forms opened per invocation.
+
+## More than one person
+Give each person a folder with their own profile, résumé, tracker and logs:
+
+    mkdir -p people/sam/resume
+    cp profile.example.yaml people/sam/profile.yaml
+    python discover.py --person sam --tracker Sam.xlsx --companies "figma"
+    python run.py --person sam
+
+Paths in that profile and on the command line are relative to `people/sam/`. The API key in `.env`
+is shared. `people/` is gitignored. Without `--person`, the tool uses the project folder as before.
 
 ## Targeting & discovery
     python discover.py --tracker YourTracker.xlsx --companies "roblox, figma, sony, google, nvidia"
@@ -75,6 +102,13 @@ If the tracker file doesn't exist yet, it is created with the correct schema —
 doubles as the from-zero bootstrap. For each company it resolves the right source
 automatically, pulls open roles, keeps the ones that fit you, dedupes against the tracker,
 and appends them as agent-ready rows.
+
+Only postings from the last 30 days are added, newest first. Change that with `search.max_age_days`
+in the profile or `--max-age-days` (0 = any age). Google, Apple and Lever
+don't give a usable date (Lever only says when a posting was first created), so their jobs are kept
+whatever their age and `Posted` stays empty. Pay goes in `Salary` when a Greenhouse, Ashby or Lever
+posting states it. It isn't collected from Workday, Google or Apple. When a site turns the tool away
+with a security check, it says so and you add those postings with `--urls`.
 
 **Where roles come from, by company (resolved automatically from the name):**
 - **Greenhouse / Ashby / Lever** — public board APIs (figma, roblox, stripe, …).
@@ -113,20 +147,26 @@ Discovered Google/Apple/Workday rows are tagged accordingly — applied by hand 
     python run.py --tracker YourTracker.xlsx --company roblox --live --headed
 
 ## Run
-    python run.py --tracker YourTracker.xlsx                       # dry run (fills, submits nothing)
+    python run.py --tracker YourTracker.xlsx                       # dry run (fills; attaches and submits nothing)
     python run.py --tracker YourTracker.xlsx --company google,roblox  # only these companies
     python run.py --tracker YourTracker.xlsx --rows 10-40,55       # specific rows/ranges
     python run.py --tracker YourTracker.xlsx --live --headed --limit 3   # pilot
 With no `--company`/`--rows`, it works every unapplied row (capped by `--limit` /
 `policy.max_per_run`). **A human always confirms each submit:** `--live` requires `--headed`,
 and the tool fills each form, then pauses so you inspect it (fix any field by hand) and
-press Enter to submit — there is no fully-automated submit path, by design. It still pauses
-for you to click any visible CAPTCHA first.
+press Enter to submit — there is no fully-automated submit path, by design. Required fields it
+couldn't answer are listed at that pause so you can complete them in the browser. After your
+review it pauses again if there is a visible CAPTCHA to click.
 
 The tracker is edited **in place** (a timestamped snapshot is saved under `backups/` first).
 Two no-browser helpers work on the same file, honoring `--rows`/`--company`:
     python run.py --tracker YourTracker.xlsx --check               # which postings are still live? marks closed ones
     python run.py --tracker YourTracker.xlsx --mark applied --rows 42 --note "ref #123"   # set status by hand
+`--check` reports each row as `live`, `CLOSED` (with the reason, and marked in the tracker),
+`job-list` (the link leads to a list of jobs, not one posting: replace it), `http-…` or
+`unreachable:…` (couldn't be read, so nothing is marked), or `no-url`. A row marked closed
+earlier loses that mark when its posting turns out to be open. Other runs skip rows marked closed,
+unless you name them with `--rows`.
 `--mark` takes `applied` | `closed` | `skip` | any free text. Recaptcha-v3 (Ashby) rows are
 labeled "apply by hand"; in `--assist --headed` they open on the **role page** (where "Apply
 now" lives) so you complete them in your own session — the agent fills, you submit.
@@ -136,6 +176,32 @@ interrupting and restarting never double-applies. In `--live --headed` mode the 
 pauses at visible CAPTCHAs (new Greenhouse forms end in a reCAPTCHA checkbox): click
 it in the browser, press Enter in the terminal, the agent submits and verifies. The
 agent does not and will not bypass CAPTCHAs.
+
+## The review sheet
+Each run writes `logs/review.html`: for every form, what still needs you, then each answer and
+where it came from. In a live run the form's own sheet opens in the next tab when the tool pauses.
+An answer Claude wrote is used only when it quotes your profile or résumé, and the tool checks that
+the quote is really there. The sheet shows the quote, because a real quote can still be the wrong
+one for the question. Otherwise the question is left for you.
+
+## Drafts for essay questions
+For required questions like "Why do you want to join us?", Claude writes a draft from your résumé,
+profile and the job posting. The draft appears in the review sheet with the passages it relied on
+(in `--assist`, in the terminal). It is never typed into the form, and a live run won't submit a
+form that contains it unchanged. To use your version again, save it under `answers.custom`; add
+`company:` to use an answer for one company only:
+
+    - company: Figma
+      match: why do you want to join
+      answer: "Your own words"
+
+## Referrals
+Referred applicants get far more interviews than people who apply cold, so the tool points out jobs
+where you know someone. Download your connections from LinkedIn and set `referrals.connections_csv`,
+or list people under `referrals.people`. New rows from `discover.py` and every run then fill a
+`Referral` column. In `--live` and `--assist` runs the tool asks before opening the form: press `r`
+to set the row aside for 7 days while you ask. Matching is by company name, so check that the person
+still works there. Names stay on your computer and are never sent to Claude.
 
 ## Assist mode — companies that need a human anyway
     python run.py --tracker YourTracker.xlsx --assist --headed
@@ -174,13 +240,31 @@ This is a deliberate limit, not a bug.
 
 ## Audit habits that kept this honest
 Trust screenshots over logs until you've watched a few clean live runs. Read the
-LLM-answered text in `logs/*_result.json` before scaling up — it's your voice going
+LLM-answered text in `logs/review.html` before scaling up — it's your voice going
 out. And keep the human on the CAPTCHA click and the essay questions that deserve
 a person (some companies explicitly require it; respect that).
 
+## Work authorization by country
+`work_authorization` and `requires_sponsorship` are about the US. For a question about another
+country, or a job elsewhere, the tool uses `work.other_countries` and otherwise leaves the
+question for you. A job whose location it can't place is left for you too.
+
+## Claude: model, cost, and what is sent
+Claude calls use Opus 5.6 (`MODEL` in `agent/llm.py`): $4 per million tokens in, $20 out. Each run
+prints how many requests it made and roughly what they cost. Anthropic keeps requests to this model for 30 days.
+Without an API key nothing is sent. With one:
+- Answers to questions your profile doesn't cover send the `candidate`, `work` and `answers` sections,
+  your résumé's text, and the company, role, location, posting link and question.
+- Drafts for essay questions send the same, plus the job posting's text.
+- Role matching sends `candidate`, `work` and `search`, your résumé PDF, and the job titles and locations.
+
+`eeoc`, `policy`, the portfolio password and file paths are never sent, unless you typed them into another section.
+
 ## Note on attestations
 Forms include "I certify this is accurate." The agent checks it because the
-candidate authorized the run — keep the candidate in the loop via screenshots and
+candidate authorized the run. It does not give consent (demographic data, background checks,
+text messages) or accept arbitration agreements: those are listed for you to decide,
+unless you wrote an answer for them under `answers.custom`. Keep the candidate in the loop via screenshots and
 the updated tracker so they always know what went out under their name.
 
 ## Privacy & publishing
@@ -198,6 +282,10 @@ fields are never guessed, a missing résumé routes to a human, dedup, liveness,
 no-double-apply guard, LLM-no-key fallback):
 
     python -m unittest discover -s tests -v
+
+`tests/test_form_flow.py` drives the real filling code against local test pages in Chromium,
+and is skipped if the browser isn't installed. Nothing in the tests touches a real job site.
+GitHub runs all of them on every pull request (`.github/workflows/tests.yml`).
 
 ## Contributing
 Contributions welcome — bug reports, new ATS fetchers, and form-mapping improvements

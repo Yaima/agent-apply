@@ -28,7 +28,9 @@ work:
   years_experience: 0              # the number you want stated
   background_summary: "TODO one sentence about your specialty"
   work_authorization: null         # "Yes" if authorized to work in the US; null = route to you
-  requires_sponsorship: null       # true / false; null = route to you
+  requires_sponsorship: null       # true / false, for the US; null = route to you
+  other_countries: {}              # the two answers above for other countries; not listed = route to you, e.g.
+                                   #   Canada: {work_authorization: false, requires_sponsorship: true}
   salary_expectation: null         # "$XXX,000" or null to decline/leave blank
   start_in_days: 14                # "when can you start" = today + this many days, computed each run
   notice_period: null              # leave null to use start_in_days
@@ -47,11 +49,14 @@ eeoc:                              # null = "decline to self-identify" wherever 
   self_id_misc: null
 
 answers:
-  why_company_template: "TODO: 2-3 sentences in your voice; the AI adapts them per company"
+  why_company_template: "TODO: 2-3 sentences in your voice; AI drafts follow your voice"
   design_systems_summary: "TODO: rename for your specialty; a short paragraph about your strongest work"
   custom:                          # fixed answers for questions that keep appearing.
     - match: example question phrase     # part of the question, case-insensitive
       answer: your answer
+    # - company: Figma                   # optional: use this answer for one company only
+    #   match: why do you want to join
+    #   answer: "Your own words"
 
 search:                            # used by discover.py to find roles that fit YOU
   # Plain words — pick the lines that describe you, delete the rest.
@@ -65,11 +70,16 @@ search:                            # used by discover.py to find roles that fit 
   near: null                       # default commute area for discover.py --near (LLM matching),
                                    # e.g. "San Francisco Bay Area" — keeps commutable + Remote roles,
                                    # drops far metros. null = no location filter unless you pass --near.
+  max_age_days: 30                 # add only postings this recent; 0 = any age
   title_match: null                # advanced: a raw regex here overrides the lists above
   title_exclude: null
 
+referrals:                         # people who could refer you; stays on this computer
+  connections_csv: null            # LinkedIn's export: Settings > Data privacy > Get a copy of your data > Connections
+  people: []                       # or list them: [{name: Ana Ruiz, company: Figma, position: Designer}]
+
 policy:
   min_confidence: 0.9              # below this, the AI routes the question to you instead of answering
-  max_per_run: 25                  # safety cap on submissions per run
+  max_per_run: 25                  # safety cap on forms opened per run
   human_only_companies: [Anthropic]   # never auto-applied; their policy asks for human-written applications
   skip_title_patterns: ["(?i)\\bcontract\\b"]      # roles to skip entirely
