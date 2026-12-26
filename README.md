@@ -104,8 +104,11 @@ automatically, pulls open roles, keeps the ones that fit you, dedupes against th
 and appends them as agent-ready rows.
 
 Only postings from the last 30 days are added, newest first. Change that with `search.max_age_days`
-in the profile or `--max-age-days` (0 = any age). Google and Apple don't give a date here, so their
-postings are kept and `Posted` stays empty. Pay goes in `Salary` when the company publishes it.
+in the profile or `--max-age-days` (0 = any age). Google, Apple and Lever
+don't give a usable date (Lever only says when a posting was first created), so their jobs are kept
+whatever their age and `Posted` stays empty. Pay goes in `Salary` when a Greenhouse, Ashby or Lever
+posting states it. It isn't collected from Workday, Google or Apple. When a site turns the tool away
+with a security check, it says so and you add those postings with `--urls`.
 
 **Where roles come from, by company (resolved automatically from the name):**
 - **Greenhouse / Ashby / Lever** — public board APIs (figma, roblox, stripe, …).

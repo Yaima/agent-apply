@@ -8,7 +8,7 @@ Bot-gated sites (e.g. Salesforce) are reported as manual — add those by URL wi
 import argparse, asyncio, json, re
 import httpx, yaml
 from pathlib import Path
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from html import unescape
 from typing import NamedTuple
 from urllib.parse import quote, unquote, urlparse
@@ -106,6 +106,14 @@ async def fetch_google(client, query, location, max_pages):
             jobs.append(Job(tm.group(1).strip(), loc, f"{GOOGLE_BASE}{full}"))
     return "google", jobs
 
+class SiteRefused(Exception):
+    """A careers site turned the request away, so what it lists is unknown."""
+
+def _refusal(r):
+    """Why this reply is a refusal rather than data, or None. Security checks answer with a web page."""
+    if r.status_code in (401, 403, 429): return f"HTTP {r.status_code}"
+    return "a web page instead of job data" if r.status_code == 200 and "html" in r.headers.get("content-type", "") else None
+
 async def fetch_workday(client, host, site, tenant, query, location, max_pages):
     """Workday public cxs JSON API — paginate by offset until total."""
     jobs, total = [], None
@@ -113,7 +121,10 @@ async def fetch_workday(client, host, site, tenant, query, location, max_pages):
         body = {"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": query or ""}
         r = await client.post(f"https://{host}/wday/cxs/{tenant}/{site}/jobs",
                               json=body, headers={"Content-Type": "application/json"}, timeout=20)
-        if r.status_code != 200: break
+        why = _refusal(r)
+        if why and not jobs: raise SiteRefused(f"{host} answered with {why}")
+        if why: print(f"  note: {host} stopped answering ({why}), so its list may be incomplete")
+        if why or r.status_code != 200: break
         data = r.json()
         total = data.get("total") if total is None else total
         posts = data.get("jobPostings") or []
@@ -126,8 +137,10 @@ async def fetch_workday(client, host, site, tenant, query, location, max_pages):
 
 async def resolve_workday(client, tenant):
     """Best-effort: probe datacenters x site-name templates for a tenant. Returns (host, site) or None.
-    Skips a whole datacenter once its host proves unreachable, to avoid a long serial request storm."""
+    Raises SiteRefused when none is found but a site turned the probe away. Skips a whole
+    datacenter once its host proves unreachable, to avoid a long serial request storm."""
     probe_body = {"appliedFacets": {}, "limit": 1, "offset": 0, "searchText": ""}
+    refused = None
     for dc in WD_DCS:
         host = f"{tenant}.{dc}.myworkdayjobs.com"
         for i, site in enumerate(_wd_sites(tenant)):
@@ -139,6 +152,8 @@ async def resolve_workday(client, tenant):
                 continue
             if r.status_code == 200 and "total" in r.text:
                 return host, site
+            if r.status_code in (403, 429): refused = refused or f"{host} answered with {_refusal(r)}"
+    if refused: raise SiteRefused(refused)
     return None
 
 def _days_ago(text):
@@ -151,6 +166,14 @@ def _days_ago(text):
 _MONEY = r"(?:US|CA|C)?[$£€]\s?\d{2,3}(?:,\d{3}|k)(?:\.\d\d)?"
 _PAY_RX = re.compile(rf"{_MONEY}(?: USD| CAD)? ?(?:-|–|—|to) ?{_MONEY}", re.I)
 
+def _written_pay(html):
+    """Pay ranges mentioned in a posting's text."""
+    return _PAY_RX.findall(" ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split()))
+
+def _join_pay(ranges):
+    ranges = list(dict.fromkeys(filter(None, ranges)))
+    return "; ".join(ranges[:3]) + ("; …" if len(ranges) > 3 else "")
+
 def _greenhouse_pay(j):
     """Pay ranges the company filled in, else the ones written in the posting."""
     sign, out = {"USD": "$", "GBP": "£", "EUR": "€", "CAD": "CA$"}, []
@@ -159,14 +182,14 @@ def _greenhouse_pay(j):
         ends = dict.fromkeys(f"{unit}{cents / 100:,.0f}" for cents in (p["min_cents"], p["max_cents"]) if cents)
         out.append(" – ".join(ends) + (" an hour" if "hour" in title else " on target" if "target" in title else ""))
     if not out:                           # the posting text is escaped HTML
-        text = unescape(re.sub(r"<[^>]+>", " ", unescape(j.get("content") or "")))
-        out = _PAY_RX.findall(" ".join(text.split()))
-    out = list(dict.fromkeys(filter(None, out)))
-    return "; ".join(out[:3]) + ("; …" if len(out) > 3 else "")
+        out = _written_pay(unescape(j.get("content") or ""))
+    return _join_pay(out)
 
 def _lever_pay(j):
     p = j.get("salaryRange") or {}
-    if not p.get("min") or not p.get("max"): return ""
+    if not p.get("min") or not p.get("max"):
+        parts = [j.get(k) for k in ("salaryDescription", "description", "additional")] + [x.get("content") for x in j.get("lists") or []]
+        return _join_pay(_written_pay(" ".join(filter(None, parts))))
     return f"{p.get('currency', '')} {p['min']:,} – {p['max']:,}".strip() + (" an hour" if "hour" in str(p.get("interval")) else "")
 
 def fresh(job, max_age_days):
@@ -201,8 +224,9 @@ async def fetch_board(client, ats, token):
                 for j in r.json().get("jobs") or [] if j.get("isListed", True)]
     r = await client.get(f"https://api.lever.co/v0/postings/{tok}?mode=json", timeout=12)
     if r.status_code != 200: return []
-    return [Job(j["text"], (j.get("categories") or {}).get("location", ""), j.get("hostedUrl", ""), _lever_pay(j),
-                datetime.fromtimestamp(j["createdAt"] / 1000, timezone.utc).date().isoformat() if j.get("createdAt") else "")
+    # Lever says only when a posting was created, which can be years before an opening that is still
+    # current, so its jobs carry no date and the age limit leaves them alone.
+    return [Job(j["text"], (j.get("categories") or {}).get("location", ""), j.get("hostedUrl", ""), _lever_pay(j))
             for j in r.json() or []]
 
 async def fetch_from_url(client, careers_url, query, location, max_pages):
@@ -338,11 +362,20 @@ async def main():
     if use_llm:
         print(f"matching: LLM relevance (résumé + profile)" + (f" within {args.near}" if args.near else ""))
 
+    def refused_note(name, why):
+        return (f"{name}: couldn't read its jobs. {why}. That is often a security check, which this tool won't try to get around. "
+                f"If its jobs are on another site, pass that page with --careers-url. Otherwise pick postings in your browser and add them with:\n"
+                f"   python discover.py --tracker {args.tracker} --urls \"<posting url>,...\" --company-name {name.title()}")
+
     async def union(fetch_one):
         """Run a query-driven fetcher once per role query; union jobs by URL. Returns (ats, jobs)."""
         ats, seen_u, acc = None, set(), []
         for q in (queries or [""]):
-            a, js = await fetch_one(q)
+            try:
+                a, js = await fetch_one(q)
+            except SiteRefused as e:
+                if not acc: raise
+                print(f"  note: {e}, so the list may be incomplete"); break
             ats = a or ats
             for j in js:
                 if j[2] not in seen_u:
@@ -386,9 +419,13 @@ async def main():
 
     async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0"}) as client:
         if args.careers_url:
-            ats, jobs = await union(lambda q: fetch_from_url(client, args.careers_url, q, args.location, args.max_pages))
             name = args.company_name or board_from_url(args.careers_url)[1] or re.sub(r"^www\.|\..*$", "", args.careers_url.split("//")[-1].split("/")[0])
-            if not jobs:
+            try:
+                ats, jobs = await union(lambda q: fetch_from_url(client, args.careers_url, q, args.location, args.max_pages))
+            except SiteRefused as e:
+                print(refused_note(name, e)); ats = jobs = None
+            if jobs is None: pass
+            elif not jobs:
                 print(f"{name}: couldn't read roles from {args.careers_url} — unsupported ATS, or pass a Workday cxs / board URL")
             else:
                 append_jobs(name, ats, jobs)
@@ -409,6 +446,8 @@ async def main():
                         wd = WORKDAY.get(slug) or await resolve_workday(client, slug)
                         if wd:
                             ats, jobs = await union(lambda q: fetch_workday(client, wd[0], wd[1], slug, q, args.location, args.max_pages))
+            except SiteRefused as e:
+                print(refused_note(name, e)); continue
             except Exception as e:
                 print(f"{name}: discovery error ({type(e).__name__}: {str(e)[:100]}) — skipping"); continue
             if not jobs:

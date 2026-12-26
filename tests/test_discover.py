@@ -2,7 +2,8 @@
 import unittest
 import httpx
 from datetime import date, timedelta
-from discover import Job, board_from_url, fetch_from_url, fresh, jobid, _days_ago, _greenhouse_pay, _wd_sites
+from discover import (Job, SiteRefused, board_from_url, fetch_from_url, fetch_workday, fresh, jobid, resolve_workday,
+                      _days_ago, _greenhouse_pay, _lever_pay, _wd_sites)
 
 
 class TestJobId(unittest.TestCase):
@@ -54,8 +55,27 @@ class TestFetchFromUrl(unittest.IsolatedAsyncioTestCase):
                                              "createdAt": 1767225600000, "salaryRange": {"currency": "USD", "interval": "per-year-salary", "min": 100000, "max": 120000}}])
         async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
             ats, jobs = await fetch_from_url(client, "https://jobs.lever.co/acme-corp", "", "", 1)
-        self.assertEqual((ats, jobs), ("lever", [Job("Designer", "", "https://jobs.lever.co/acme-corp/1", "USD 100,000 – 120,000", "2026-01-01")]))
+        self.assertEqual((ats, jobs), ("lever", [Job("Designer", "", "https://jobs.lever.co/acme-corp/1", "USD 100,000 – 120,000")]))
         self.assertEqual(asked, ["https://api.lever.co/v0/postings/acme-corp?mode=json"])
+
+    async def workday(self, *replies):
+        replies = list(replies)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: replies.pop(0))) as client:
+            return await fetch_workday(client, "acme.wd5.myworkdayjobs.com", "Careers", "acme", "", "", 5)
+
+    async def test_workday_refusal_is_not_an_empty_list(self):
+        for reply in (httpx.Response(403), httpx.Response(200, html="<h1>Checking your browser</h1>")):
+            with self.assertRaises(SiteRefused): await self.workday(reply)
+
+    async def test_workday_keeps_what_it_read_before_a_refusal(self):
+        first = httpx.Response(200, json={"total": 40, "jobPostings": [{"title": "Designer", "externalPath": "/job/1"}]})
+        self.assertEqual([j.title for j in (await self.workday(first, httpx.Response(429)))[1]], ["Designer"])
+
+    async def test_resolving_a_workday_site_reports_a_refusal(self):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(403))) as client:
+            with self.assertRaises(SiteRefused): await resolve_workday(client, "acme")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(404, json={}))) as client:
+            self.assertIsNone(await resolve_workday(client, "acme"))
 
     async def test_unreachable_board_is_reported_as_no_roles(self):
         def fail(request): raise httpx.ConnectError("offline")
@@ -73,6 +93,11 @@ class TestAgeAndPay(unittest.TestCase):
         ago = lambda n: (date.today() - timedelta(days=n)).isoformat()
         self.assertEqual([_days_ago(t) for t in ("Posted Today", "Posted Yesterday", "Posted 3 Days Ago", "Posted 30+ Days Ago", None)],
                          [ago(0), ago(1), ago(3), ago(31), ""])
+
+    def test_lever_pay_from_the_posting_text(self):
+        job = {"description": "<p>Build things</p>", "lists": [{"text": "Pay", "content": "<li>$135,000&nbsp;- $200,000/year</li>"}]}
+        self.assertEqual(_lever_pay(job), "$135,000 - $200,000")
+        self.assertEqual(_lever_pay({"description": "Join us"}), "")
 
     def test_greenhouse_pay(self):
         def pay(title, low, high): return {"title": title, "min_cents": low, "max_cents": high, "currency_type": "USD"}
