@@ -188,8 +188,11 @@ async def main():
                 async def pause(pg):
                     print(f"  >> CAPTCHA on {company}: click the checkbox in the browser window, then press Enter here.")
                     await asyncio.get_event_loop().run_in_executor(None, input)
-                async def review(pg):
+                async def review(pg, todo):
                     print(f"  >> REVIEW {company} — {role}: check the filled form in the browser (fix any field by hand first).")
+                    if todo:
+                        print("     Needs you before submitting:")
+                        for label in todo: print(f"       - {label[:100]}")
                     ans = await asyncio.get_event_loop().run_in_executor(
                         None, lambda: input("     [Enter]=submit   [s]=skip this one: "))
                     return "skip" if ans.strip().lower() in ("s", "skip", "n") else "submit"

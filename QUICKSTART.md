@@ -76,7 +76,9 @@ by hand, then press Enter to submit — or type `s` and Enter to skip that one. 
 is always yours** — there is no auto-submit, so a mistake can't go out without you seeing it. (`--live` requires
 `--headed` for exactly this reason.) Apply to specific companies with
 `--company google,roblox`, or leave it off to work your whole list.
-When a form shows an "I'm not a robot" checkbox, click it before pressing Enter.
+If a required question couldn't be answered, the tool lists it when it stops: complete it in
+the browser before pressing Enter. If the form has an "I'm not a robot" checkbox, the tool stops
+once more after your review so you can click it.
 Some companies (those on the "Ashby" system, like OpenAI) use an invisible bot
 check that rejects automated submits — the tool fills those for you but tells you
 to submit them yourself in your normal browser. That's expected, not a failure. Start with 3,
