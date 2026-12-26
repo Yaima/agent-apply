@@ -11,11 +11,19 @@ class NoOptionMatch(ValueError):
 @dataclass
 class Field:
     handle: object
-    kind: str            # text|email|tel|textarea|select|file|checkbox|radio-group
+    kind: str            # text|email|tel|textarea|select|file|checkbox|radio-group|checkbox-group
     label: str
     required: bool
     options: list = field(default_factory=list)
     name: str = ""
+    dom_id: str = ""
+    # filled in when the site publishes its form definition (agent/greenhouse.py)
+    key: str = ""        # the site's own name for the question
+    question: str = ""   # the question's published wording
+    multi: bool = False  # more than one option may be chosen
+
+    @property
+    def ask(self): return self.question or self.label
 
 H = [  # (regex on label, profile path)
     (r"\bfirst\s*name\b", "candidate.first_name"),
@@ -60,6 +68,19 @@ SENSITIVE = [
 ESSAY_RX = re.compile(r"^(please )?(tell us|share|explain|walk us|why\b|describe (a|an|how|the|your (experience|approach|role)))|"
                       r"\bexperience (with|in|of|managing|leading|working)\b|\bfavou?rite\b", re.I)
 
+# Greenhouse's fixed field names say what is being asked without reading the label.
+KEYS = {"first_name": "candidate.first_name", "last_name": "candidate.last_name", "email": "candidate.email",
+        "phone": "candidate.phone", "location": "candidate.location"}
+SENSITIVE_KEYS = {"gender": "eeoc.gender", "race": "eeoc.race_ethnicity", "hispanic_ethnicity": "eeoc.hispanic_latino",
+                  "veteran_status": "eeoc.veteran_status", "disability_status": "eeoc.disability_status"}
+
+def checkbox_group(q, boxes):
+    """One field for a question whose options are separate checkboxes."""
+    f = Field(boxes[0].handle, "checkbox-group", q.label, q.required, [(b.label, b.handle) for b in boxes],
+              boxes[0].name, key=q.name, question=q.label, multi=q.multi)
+    f.page = getattr(boxes[0], "page", None)
+    return f
+
 def get(profile: dict, path: str):
     cur = profile
     for p in path.split("."):
@@ -73,7 +94,7 @@ _RETAG = Path(__file__).with_name("retag.js").read_text()
 
 def _mk(page, d):
     f = Field(page.locator(f'[data-aa="{d["aa"]}"]'), d["kind"], d["label"], d["required"],
-              [(t, v) for t, v in d["options"]], d.get("name", ""))
+              [(t, v) for t, v in d["options"]], d.get("name", ""), d.get("id", ""))
     f.page, f.aa = page, d["aa"]
     if d["kind"] == "radio-group":
         f.options = [(t, page.locator(f'[data-aa="{aa}"]')) for t, aa in d["options"]]
@@ -84,7 +105,7 @@ async def discover(page) -> list[Field]:
     return [_mk(page, d) for d in data]
 
 async def retag(f: Field):
-    aa = await f.page.evaluate(_RETAG, [f.label, f.kind])
+    aa = await f.page.evaluate(_RETAG, [f.label, f.kind, f.dom_id])
     if aa is None: return False
     f.aa, f.handle = aa, f.page.locator(f'[data-aa="{aa}"]')
     return True
@@ -104,10 +125,15 @@ def _custom_answer(lab, profile):
 def map_field(f: Field, profile: dict):
     """Returns (value, source) or (None, None).
     source: 'profile'|'sensitive'|'decline'|'consent'|'sensitive-missing'|'file-missing'."""
-    lab = f.label.lower()
+    lab = f.ask.lower()
     texts = [t for t, _ in f.options]
     consent, essay = CONSENT_RX.search(lab), ESSAY_RX.search(lab)
-    path = next((p for rx, p in SENSITIVE if re.search(rx, lab)), None)
+    path = SENSITIVE_KEYS.get(f.key)
+    if path: consent = essay = None      # a standard question, whatever its label looks like
+    elif f.key in KEYS:
+        v = get(profile, KEYS[f.key])
+        if v: return (str(v), "profile")
+    path = path or next((p for rx, p in SENSITIVE if re.search(rx, lab)), None)
     if path:
         # A consent or essay question that also touches a sensitive topic is not asking for the
         # stored fact, so only an answer the candidate wrote for it will do.
@@ -136,6 +162,7 @@ def map_field(f: Field, profile: dict):
     custom = _custom_answer(lab, profile)
     if custom is not None: return (custom, "profile")
     if f.kind == "file":
+        lab = f.key.replace("_", " ") if f.key in ("resume", "cover_letter") else lab
         kinds = {"resume": r"\br[eé]sum[eé]|\bcv\b|curriculum vitae", "cover": r"\bcover\b"}
         at = {k: m.start() for k, rx in kinds.items() if (m := re.search(rx, lab))}
         kind = min(at, key=at.get) if at else ("resume" if not lab else None)
@@ -204,6 +231,15 @@ async def fill_field(f: Field, value, source="profile"):
         await f.handle.select_option(value=f.options[_pick(f, value, any_of)][1]); return
     if f.kind == "radio-group":
         await f.options[_pick(f, value, any_of)][1].check(); return
+    if f.kind == "checkbox-group":
+        texts = [t for t, _ in f.options]
+        values = value if isinstance(value, list) else [value]
+        picks = [match_option(v, texts) for v in values]
+        if not any_of and None in picks or all(i is None for i in picks) or (not f.multi and len(set(picks)) > 1):
+            raise NoOptionMatch(f"the options do not clearly include the stored answer: {[t[:45] for t in texts[:8]]}")
+        for i in picks:
+            if i is not None: await f.options[i][1].check()
+        return
     if f.kind == "checkbox":
         if str(value).lower() in ("yes", "true", "1"):
             await f.handle.check()
@@ -212,8 +248,11 @@ async def fill_field(f: Field, value, source="profile"):
         return
     values = value if isinstance(value, list) else [value]
     if f.kind == "text":
+        if f.options and source != "consent":   # published options: rule out a mismatch before touching the page
+            for v in [values] if any_of else values:
+                _pick(f, v, any_of)
         combo = await f.handle.evaluate("""e=>e.getAttribute('aria-autocomplete')==='list'||e.getAttribute('role')==='combobox'||!!e.closest('[role=combobox]')""")
-        if combo or source in ("sensitive", "consent", "llm"):   # some comboboxes carry no role; look before typing
+        if combo or f.options or source in ("sensitive", "consent", "llm"):   # some comboboxes carry no role; look before typing
             picked = []
             for n, v in enumerate(values):
                 choose = match_accept if source == "consent" else (lambda texts, v=v: match_option(v, texts))

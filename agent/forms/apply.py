@@ -1,7 +1,7 @@
 """Generic application flow used for greenhouse/lever/ashby (rendered-DOM driven)."""
 import re
 from agent.forms import common
-from agent import llm
+from agent import greenhouse, llm
 
 INVISIBLE_CAPTCHA_ATS = {"ashby"}
 SUBMIT_RX = re.compile(r"submit application|submit|apply now|send application", re.I)
@@ -34,7 +34,7 @@ async def detect_blockers(page):
 
 async def _needs_answer(f):
     """False for a repeated control that is hidden, gone, or already answered."""
-    if f.kind == "radio-group":
+    if f.kind in ("radio-group", "checkbox-group"):
         return not any([await opt.is_checked() for _, opt in f.options])
     if not await f.handle.count(): return False
     if f.kind != "file" and not await f.handle.is_visible(): return False
@@ -44,15 +44,15 @@ async def fill_fields(page, fields, profile, job):
     """Returns (filled, unmapped, lowest LLM confidence). unmapped = required fields left for a person."""
     filled, unmapped, min_conf, seen = [], [], 1.0, set()
     for f in fields:
-        if f.kind != "file" and not f.label:
+        if f.kind != "file" and not f.ask:
             if f.required: unmapped.append((f.name or "(unlabelled field)", "needs human: field has no readable label"))
             continue
-        if (f.label, f.kind) in seen:
+        if (f.ask, f.kind) in seen:
             # the label can't tell the two apart, so the first one's answer may be wrong here
             if f.required and f.kind != "checkbox" and await _needs_answer(f):
-                unmapped.append((f.label, "needs human: another field has the same label"))
+                unmapped.append((f.ask, "needs human: another field has the same label"))
             continue
-        seen.add((f.label, f.kind))
+        seen.add((f.ask, f.kind))
         value, source = common.map_field(f, profile)
         async def with_retry(op):
             try:
@@ -64,7 +64,7 @@ async def fill_fields(page, fields, profile, job):
                 return await op()
         if source == "file-missing":
             if f.required:
-                unmapped.append((f.label, "needs human: required file — check that candidate.resume_path / cover_letter_path points to an existing file"))
+                unmapped.append((f.ask, "needs human: required file — check that candidate.resume_path / cover_letter_path points to an existing file"))
             continue
         if source == "sensitive-missing":
             chosen = None
@@ -74,27 +74,29 @@ async def fill_fields(page, fields, profile, job):
                 except Exception:
                     pass                    # no decline option: left for the person below
             if chosen:
-                filled.append((f.label, f"decline:{chosen[:40]}")); continue
+                filled.append((f.ask, f"decline:{chosen[:40]}")); continue
             if f.required:
-                unmapped.append((f.label, "needs human: demographic/legal field with no decline option or profile value"))
+                unmapped.append((f.ask, "needs human: demographic/legal field with no decline option or profile value"))
             continue
         if f.kind == "checkbox" and value is None:
             continue  # option-style checkboxes (e.g. 'how did you hear') are never individually required
         if value is None and source is None and f.required:
-            r = llm.answer_question(f.label, f.kind, f.options, profile, job)
+            if f.multi:
+                unmapped.append((f.ask, "needs human: choose all that apply")); continue
+            r = llm.answer_question(f.ask, f.kind, f.options, profile, job)
             if r.get("answer") and r.get("confidence", 0) >= profile["policy"]["min_confidence"]:
                 value, source, min_conf = r["answer"], "llm", min(min_conf, r["confidence"])
             else:
-                unmapped.append((f.label, r.get("reason", "no mapping")))
+                unmapped.append((f.ask, r.get("reason", "no mapping")))
                 continue
         if value is None:
             continue
         try:
             await with_retry(lambda: common.fill_field(f, value, source))
-            filled.append((f.label, source))
+            filled.append((f.ask, source))
         except Exception as e:
             if f.required:
-                unmapped.append((f.label, f"fill-error: {str(e)[:200]}"))
+                unmapped.append((f.ask, f"fill-error: {str(e)[:200]}"))
     return filled, unmapped, min_conf
 
 # Confirmation must be new: wording that was already on the page before the click only counts
@@ -111,8 +113,10 @@ _CONFIRMED = """([rx, before]) => {
 _BLOCKED = "b => !!b.form && !b.form.noValidate && !b.formNoValidate && !b.form.checkValidity()"
 _CAPTCHA_SOLVED = """() => [...document.querySelectorAll('[name=g-recaptcha-response],[name=h-captcha-response]')].some(e => e.value)"""
 
-async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_for_human=None, review_pause=None, allow_flagged=False, confirm_timeout=20000):
-    """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped)."""
+async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_for_human=None, review_pause=None, allow_flagged=False, confirm_timeout=20000,
+              get_questions=None):
+    """Returns dict(status='submitted'|'dry-run-ok'|'exception', reason, detail, filled, unmapped).
+    get_questions(urls, html) reads a Greenhouse posting's published form; without it, labels decide."""
     await goto_application(page, url, ats)
     body = await page.content()
     if re.search(r"sign in to apply|log in to apply", body[:5000], re.I):
@@ -130,13 +134,16 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
             fields = await common.discover(page)
         if not any(f.kind == "file" for f in fields) and not any("email" in f.label.lower() for f in fields):
             return {"status": "exception", "reason": "no-application-form", "detail": f"{len(fields)} fields found"}
+    questions = await get_questions([page.url, url], await page.content()) if get_questions and ats == "greenhouse" else []
+    fields, missing = greenhouse.attach(fields, questions, common.checkbox_group) if questions else (fields, [])
     filled, unmapped, min_conf = await fill_fields(page, fields, profile, job)
+    info = {"form_definition": bool(questions), "not_found_on_page": missing}
     await page.screenshot(path=screenshot_path, full_page=True)
     if unmapped and (not live or review_pause is None or (ats in INVISIBLE_CAPTCHA_ATS and not allow_flagged)):
         return {"status": "exception", "reason": "required-fields-unresolved",
-                "detail": "; ".join(l for l, _ in unmapped[:5]), "filled": filled, "unmapped": unmapped}
+                "detail": "; ".join(l for l, _ in unmapped[:5]), "filled": filled, "unmapped": unmapped, **info}
     if not live:
-        return {"status": "dry-run-ok", "filled": filled, "unmapped": [], "confidence": min_conf}
+        return {"status": "dry-run-ok", "filled": filled, "unmapped": [], "confidence": min_conf, **info}
     # LIVE — a human must authorize every submit; there is no autonomous submit path.
     if review_pause is None:
         return {"status": "exception", "reason": "no-human-review",
@@ -151,7 +158,7 @@ async def run(page, url, ats, profile, job, screenshot_path, live=False, pause_f
         return {"status": "exception", "reason": "no-submit-button", "detail": "", "filled": filled, "unmapped": unmapped}
     # Final, authoritative human gate: the reviewer finishes anything unresolved in the browser,
     # then decides submit vs skip. Nothing is clicked until they choose "submit".
-    todo = [label for label, _ in unmapped]
+    todo = [label for label, _ in unmapped] + [f"{label} (required, but not found on the page)" for label in missing]
     before = await page.evaluate(_COUNT_CONFIRM, CONFIRM_RX.pattern)
     while True:
         if await review_pause(page, todo) == "skip":

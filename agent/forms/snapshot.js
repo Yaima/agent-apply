@@ -30,12 +30,12 @@
     if (typ === 'file') {
       const F = fileLab(e);
       e.dataset.aa = ++window.__aa;
-      out.push({ aa: window.__aa, kind: 'file', label: F, required: /resume|résumé|\bcv\b/i.test(F.slice(0, 40)) ? !/optional/i.test(F) : req(e, F), name: e.name || '', options: [] });
+      out.push({ aa: window.__aa, kind: 'file', label: F, required: /resume|résumé|\bcv\b/i.test(F.slice(0, 40)) ? !/optional/i.test(F) : req(e, F), name: e.name || '', id: e.id || '', options: [] });
       continue;
     }
     if (typ === 'radio') {
       e.dataset.aa = ++window.__aa;
-      (radios[e.name] = radios[e.name] || { kind: 'radio-group', label: '', required: false, name: e.name, options: [], aa: window.__aa })
+      (radios[e.name] = radios[e.name] || { kind: 'radio-group', label: '', required: false, name: e.name, id: '', options: [], aa: window.__aa })
         .options.push([L, window.__aa]);
       const fs = e.closest('fieldset'); const gl = fs && fs.querySelector('legend');
       radios[e.name].label = radios[e.name].label || norm(gl ? gl.innerText : '');
@@ -45,7 +45,7 @@
     e.dataset.aa = ++window.__aa;
     const f = { aa: window.__aa, kind: tag === 'select' ? 'select' : tag === 'textarea' ? 'textarea'
       : ({ checkbox: 'checkbox', email: 'email', tel: 'tel' }[typ] || 'text'),
-      label: L, required: req(e, L), name: e.name || '', options: [] };
+      label: L, required: req(e, L), name: e.name || '', id: e.id || '', options: [] };
     if (tag === 'select') f.options = [...e.options].map(o => [o.text.trim(), o.value])
       .filter(([t]) => t && !/^(--|select|please)/i.test(t));
     out.push(f);

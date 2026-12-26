@@ -9,9 +9,10 @@ import argparse, asyncio, json, re
 import httpx, yaml
 from pathlib import Path
 from datetime import date
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from openpyxl import load_workbook
 from agent.tracker import backup
+from agent import greenhouse
 from agent.ats import RECAPTCHA_V3
 
 ALIAS = {"sony":"sonyinteractiveentertainmentglobal","playstation":"sonyinteractiveentertainmentglobal","glean":"gleanwork"}
@@ -137,10 +138,8 @@ def board_from_url(url):
     p = urlparse(url if "//" in url else f"https://{url}")
     host = (p.hostname or "").lower()
     first = next((unquote(s) for s in p.path.split("/") if s), None)
-    if host.endswith("greenhouse.io"):
-        if first == "embed":              # embed/job_board?for=acme and embed/job_app?for=acme
-            first = (parse_qs(p.query).get("for") or [None])[0]
-        return ("greenhouse", first) if first else (None, None)
+    token = greenhouse.board_token(url)
+    if token: return "greenhouse", token
     if host == "jobs.lever.co": return ("lever", first) if first else (None, None)
     if host == "jobs.ashbyhq.com": return ("ashby", first) if first else (None, None)
     return None, None

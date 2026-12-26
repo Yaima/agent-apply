@@ -1,4 +1,4 @@
-([wantLabel, wantKind]) => {
+([wantLabel, wantKind, wantId]) => {
   const lab = (e) => {
     const al = e.getAttribute('aria-label'); if (al) return al;
     if (e.id) { const l = document.querySelector(`label[for="${CSS.escape(e.id)}"]`); if (l && l.innerText.trim()) return l.innerText; }
@@ -17,6 +17,8 @@
     for (let i = 0; i < 4 && n; i++) { const t = (n.innerText || '').slice(0, 120); if (doc.test(t)) return norm(t); n = n.parentElement; }
     return 'resume';
   };
+  const byId = wantId && document.getElementById(wantId);
+  if (byId) { window.__aa = (window.__aa || 0) + 1; byId.dataset.aa = String(window.__aa); return window.__aa; }
   for (const e of document.querySelectorAll('input, textarea, select')) {
     const tag = e.tagName.toLowerCase(), typ = (e.type || 'text').toLowerCase();
     const kind = typ === 'file' ? 'file' : tag === 'select' ? 'select' : tag === 'textarea' ? 'textarea'

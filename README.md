@@ -22,6 +22,8 @@ agent/forms/      snapshot.js/retag.js discover form fields; common.py maps fiel
                   your answer, or none; apply.py runs the fill+submit flow
 agent/llm.py      Claude helpers: résumé-aware role ranking + free-text answers,
                   key-gated with graceful keyword fallback
+agent/greenhouse.py  reads the application form Greenhouse publishes for a posting and
+                  ties its questions to the fields on the page
 agent/tracker.py  the .xlsx read/write, status marks, and backups/
 profile.yaml      who you are (gitignored); profile.example.yaml is the template
 ```
@@ -65,6 +67,9 @@ enforces, in your favor:
   dates, or facts.
 - A stored answer is selected only when exactly one option clearly states it. No match,
   or more than one, → left for you.
+- On Greenhouse postings, the tool first reads the form Greenhouse publishes: the exact
+  questions, which are required, and their options. If that can't be read, it falls back to
+  the labels on the page and says so. Required questions it can't find on the page are listed.
 - `start_in_days: 14` computes "available from <date>" at run time — no stale dates.
 - `answers.custom` is a no-code answer map: when a run reports an unresolved
   question, add `{match: "phrase from the question", answer: "..."}` and re-run.

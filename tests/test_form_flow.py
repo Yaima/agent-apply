@@ -3,6 +3,7 @@ import copy, os, tempfile, unittest
 from unittest import mock
 from playwright.async_api import async_playwright
 from agent.forms import apply as flow
+from agent.greenhouse import Question
 
 SUBMIT = "<button type=submit>Submit application</button>"
 DONE = "document.body.innerHTML = '<h1>Application submitted</h1>'"
@@ -46,7 +47,7 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         wait = self.page.wait_for_timeout
         self.page.wait_for_timeout = lambda ms: wait(min(ms, 50))
 
-    async def fill(self, extra="", *, live=False, review=None, on_submit=DONE, after="", profile=None, ats="greenhouse", pause=None):
+    async def fill(self, extra="", *, live=False, review=None, on_submit=DONE, after="", profile=None, ats="greenhouse", pause=None, questions=None):
         prof = copy.deepcopy(self.profile)
         for path, v in (profile or {}).items():
             section, key = path.split("."); prof[section][key] = v
@@ -61,9 +62,11 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         async def reviewer(page, todo):
             self.todo.append(list(todo))
             return await review(page, todo) if review else "submit"
+        async def get_questions(urls, html): return questions
         return await flow.run(self.page, "https://jobs.test/1", ats, prof, {"company": "T", "role": "R"},
                               os.path.join(self.dir.name, "s.png"), live=live, confirm_timeout=1500,
-                              review_pause=reviewer if live else None, pause_for_human=pause)
+                              review_pause=reviewer if live else None, pause_for_human=pause,
+                              get_questions=get_questions if questions else None)
 
     async def value(self, css="#q"):
         return await self.page.locator(css).input_value()
@@ -102,6 +105,34 @@ class TestFormFlow(unittest.IsolatedAsyncioTestCase):
         r = await self.fill(combobox("Gender *", "Male", "Female").replace("</div>", shadow + "</div>"),
                             profile={"eeoc.gender": "Male"})
         self.assertEqual(r["status"], "dry-run-ok")
+
+    # --- with the form definition Greenhouse publishes ---
+    async def test_definition_names_an_unlabelled_combobox(self):
+        q = Question("question_1", "Do you need visa sponsorship?", "multi_value_single_select", True, ["Yes", "No"])
+        html = combobox("Select...", "Yes", "No").replace("id=q ", "id=q name=question_1 ")
+        r = await self.fill(html, questions=[q], profile={"work.requires_sponsorship": False})
+        self.assertEqual((r["status"], r["form_definition"], await self.value()), ("dry-run-ok", True, "No"))
+
+    async def test_definition_rules_out_a_missing_option_before_typing(self):
+        q = Question("race", "Race", "multi_value_single_select", True, ["White", "Two or More Races"])
+        html = combobox("Race", "White", "Two or More Races").replace("id=q ", "id=q name=race ")
+        r = await self.fill(html, questions=[q], profile={"eeoc.race_ethnicity": "Asian"})
+        self.assertEqual((r["reason"], await self.value()), ("required-fields-unresolved", ""))
+
+    async def test_required_checkbox_question_is_no_longer_skipped(self):
+        boxes = "".join(f"<label><input type=checkbox name='question_2[]' value={i}>{t}</label>" for i, t in enumerate(("Website", "Friend")))
+        q = Question("question_2", "How did you hear about us?", "multi_value_multi_select", True, ["Website", "Friend"])
+        r = await self.fill(boxes, questions=[q])
+        self.assertEqual([label for label, _ in r["unmapped"]], ["How did you hear about us?"])
+        r = await self.fill(boxes, questions=[q], profile={"work.how_heard": ["Friend"]})
+        self.assertEqual(r["status"], "dry-run-ok")
+        self.assertEqual(await self.page.evaluate("[...document.querySelectorAll('[type=checkbox]')].map(b => b.checked)"), [False, True])
+
+    async def test_required_question_missing_from_the_page_is_shown_to_the_person(self):
+        q = Question("question_3", "Best color?", "input_text", True)
+        r = await self.fill(live=True, questions=[q])
+        self.assertEqual(self.todo, [["Best color? (required, but not found on the page)"]])
+        self.assertEqual(r["status"], "submitted")
 
     # --- uploads ---
     async def test_optional_cover_letter_does_not_block(self):

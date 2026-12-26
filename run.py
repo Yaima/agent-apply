@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx, yaml
 from playwright.async_api import async_playwright
 from agent.ats import classify, AUTOMATABLE, RECAPTCHA_V3, rewrite
-from agent import llm
+from agent import greenhouse, llm
 from agent.tracker import Tracker, backup
 from agent.forms import apply as flow
 
@@ -203,7 +203,8 @@ async def main():
                                          {"company": company, "role": role}, shot, live=args.live,
                                          pause_for_human=pause if (args.live and args.headed) else None,
                                          review_pause=review if (args.live and args.headed) else None,  # always: a human confirms every submit
-                                         allow_flagged=args.allow_flagged)
+                                         allow_flagged=args.allow_flagged,
+                                         get_questions=greenhouse.fetch_questions)
                 except Exception as e:
                     res = {"status": "exception", "reason": "crash", "detail": repr(e)[:200]}
                 finally:
@@ -221,6 +222,10 @@ async def main():
                 else:
                     tr.mark_exception(r, company, role, url, res["reason"], res.get("detail", ""))
                     print(f"row {r:>3} {company} — exception: {res['reason']}")
+                if ats == "greenhouse" and res.get("form_definition") is False:
+                    print("     (couldn't read Greenhouse's form definition; questions were matched by label)")
+                for label in res.get("not_found_on_page") or []:
+                    print(f"     required, but not found on the page: {label[:100]}")
                 print(json.dumps({k: v for k, v in res.items() if k != 'filled'})[:200])
         await browser.close()
     print(f"\nDone. Tracker written to {out}; screenshots in logs/.")
