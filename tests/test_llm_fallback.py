@@ -23,9 +23,21 @@ class WithClaude(unittest.TestCase):
 
 class TestReplies(WithClaude):
     def test_answer(self):
-        self.use('{"answer": "Yes", "confidence": 0.95, "reason": "r"}')
-        self.assertEqual(llm.answer_question("Q?", "select", [("Yes", 1)], {}, {})["answer"], "Yes")
+        self.use('{"answer": "Yes", "quotes": ["prior_employers: - Acme  Corp"], "confidence": 0.95, "reason": "r"}')
+        self.assertEqual(llm.answer_question("Worked at Acme?", "select", [("Yes", 1)], {"work": {"prior_employers": ["Acme Corp"]}}, {})["answer"], "Yes")
         self.assertEqual(llm.cost_note(), "Claude: 1 request, about $0.01")
+
+    def test_answer_without_a_real_quote_is_dropped(self):
+        profile = {"work": {"background_summary": "Designs billing tools"}}
+        for quotes in ([], ["ten years at NASA"], ["billing"]):
+            self.use(json.dumps({"answer": "Yes", "quotes": quotes, "confidence": 1, "reason": "r"}))
+            self.assertIsNone(llm.answer_question("Q?", "text", [], profile, {})["answer"], quotes)
+
+    def test_resume_text_can_back_an_answer(self):
+        self.use(json.dumps({"answer": "Yes", "quotes": ["Led the “Atlas” redesign", "made up words"], "confidence": 1, "reason": "r"}))
+        with tempfile.NamedTemporaryFile(suffix=".pdf") as f, mock.patch.object(llm, "_pdf_text", return_value='Work\nLed the "Atlas"\nredesign'):
+            r = llm.answer_question("Q?", "text", [], {"candidate": {"resume_path": f.name}}, {})
+        self.assertEqual((r["answer"], r["quotes"]), ("Yes", ["Led the “Atlas” redesign"]))
 
     def test_refused_cut_off_or_mismatched_reply_is_not_an_answer(self):
         for stop in ("refusal", "max_tokens", "schema_enforcement_failed"):
@@ -85,7 +97,7 @@ class TestLoadEnv(unittest.TestCase):
 class TestWhatIsSent(WithClaude):
     def test_portfolio_password_is_never_sent(self):
         sent = []
-        self.use('{"answer": "x", "confidence": 1, "reason": ""}', sent=sent)
+        self.use('{"answer": "x", "quotes": [], "confidence": 1, "reason": ""}', sent=sent)
         profile = {"candidate": {"first_name": "Sam", "portfolio_password": "hunter2", "resume_path": "resume/sam.pdf"}}
         llm.answer_question("Why us?", "textarea", [], profile, {})
         llm.candidate_brief(profile)

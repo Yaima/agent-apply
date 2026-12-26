@@ -1,7 +1,9 @@
 """Claude API helpers: answer custom questions, choose options, score confidence.
 Degrades gracefully when ANTHROPIC_API_KEY is absent (heuristics-only mode)."""
-import base64, json, os
+import base64, functools, json, os, re
 from pathlib import Path
+import yaml
+from pypdf import PdfReader
 
 MODEL = "claude-opus-5-6"
 PRICE = {"input_tokens": 4, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 0.2, "output_tokens": 20}  # $ per million
@@ -62,7 +64,8 @@ def cost_note():
 def _object(**props):
     return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
-ANSWER = _object(answer={"type": ["string", "null"]}, confidence={"type": "number"}, reason={"type": "string"})
+ANSWER = _object(answer={"type": ["string", "null"]}, quotes={"type": "array", "items": {"type": "string"}},
+                 confidence={"type": "number"}, reason={"type": "string"})
 KEEP = _object(keep={"type": "array", "items": _object(index={"type": "integer"}, reason={"type": "string"})})
 
 def _candidate(profile: dict) -> dict:
@@ -70,27 +73,60 @@ def _candidate(profile: dict) -> dict:
     return {k: v for k, v in (profile.get("candidate") or {}).items()
             if "path" not in k and "password" not in k}
 
+def _facts(value):
+    """The filled-in part of a profile section: no nulls, blanks or leftover TODOs."""
+    if isinstance(value, dict): return {k: v for k, x in value.items() if (v := _facts(x)) not in (None, "", [], {})}
+    if isinstance(value, list): return [v for x in value if (v := _facts(x)) not in (None, "", [], {})]
+    return None if str(value).startswith("TODO") else value
+
+@functools.cache
+def _pdf_text(path):
+    try:
+        return "\n".join(p.extract_text() for p in PdfReader(path).pages).strip()
+    except Exception as e:
+        print(f"  note: couldn't read {Path(path).name} ({type(e).__name__}); Claude will answer from the profile alone")
+        return ""
+
+def about_candidate(profile):
+    """Everything Claude may use, and quote, about the candidate: profile facts and the résumé's text."""
+    facts = yaml.safe_dump(_facts({"candidate": _candidate(profile), "work": profile.get("work"), "answers": profile.get("answers")}),
+                           sort_keys=False, allow_unicode=True, width=10**6)
+    path = str((profile.get("candidate") or {}).get("resume_path") or "")
+    resume = _pdf_text(path) if path.lower().endswith(".pdf") and Path(path).exists() else ""
+    return f"PROFILE\n{facts}" + (f"\nRÉSUMÉ\n{resume}" if resume else "")
+
+def _plain(text):
+    return " ".join(re.sub(r"[‘’]", "'", re.sub(r"[“”]", '"', text)).lower().split())
+
+def backed_by(quotes, text):
+    """The quotes that really appear in the text. One word is too little to back anything."""
+    text = _plain(text)
+    return [q for q in quotes if len(_plain(q).split()) > 1 and _plain(q) in text]
+
 def answer_question(question: str, kind: str, options: list, profile: dict, job: dict):
-    """Returns dict {answer, confidence, reason}. Never invents facts not in profile."""
+    """Returns dict {answer, confidence, reason}. Never invents facts not in profile.
+    An answer is kept only with a quote from the profile or résumé to back it."""
     if not available():
         return {"answer": None, "confidence": 0.0, "reason": "no API key"}
-    ctx = {
-        "candidate": _candidate(profile),
-        "work": profile.get("work", {}),
-        "canned_answers": profile.get("answers", {}),
-    }
+    about = about_candidate(profile)
     opts = f"\nOptions (must pick exactly one): {[o for o, _ in options]}" if options else ""
     try:
-        return _ask(
-            [{"type": "text", "text": f"Profile:\n{json.dumps(ctx, default=str)}", "cache_control": {"type": "ephemeral"}},
+        r = _ask(
+            [{"type": "text", "text": about, "cache_control": {"type": "ephemeral"}},
              {"type": "text", "text": f"Job: {json.dumps(job, default=str)}\nField type: {kind}\nQuestion: {question}{opts}"}],
-            "You fill job application fields for a candidate using ONLY the provided profile. "
+            "You fill job application fields for a candidate using ONLY the provided profile and résumé. "
             "Rules: never invent employers, dates, degrees, demographics, salary, or legal status; "
-            "if the profile lacks the needed fact, return a null answer with confidence 0. Short fields get short answers; "
+            "if they lack the needed fact, return a null answer with confidence 0. Short fields get short answers; "
             "free-text questions get 2-4 specific sentences in first person, plain tone, no buzzwords. "
+            "quotes: the passages that back the answer, each copied word for word from the profile or résumé "
+            "and at least two words long (for a profile entry, copy its name and value). "
             "confidence is between 0 and 1.", ANSWER)
     except NoAnswer as e:
         return {"answer": None, "confidence": 0.0, "reason": str(e)}
+    r["quotes"] = backed_by(r["quotes"], about)
+    if r["answer"] and not r["quotes"]:
+        return {"answer": None, "confidence": 0.0, "reason": "needs human: Claude found nothing in your profile or résumé to back an answer"}
+    return r
 
 
 def candidate_brief(profile: dict) -> str:

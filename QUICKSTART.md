@@ -61,7 +61,8 @@ to research openings for your roles, seniority, and location, then paste the URL
 
 It finds your spreadsheet, checks which jobs are still open, fills each form, and
 saves a screenshot in the `logs/` folder. Open a few screenshots — that's what the form
-would say, except that a dry run doesn't attach your resume. Jobs it can't handle go to the "Exceptions" tab of your
+would say, except that a dry run doesn't attach your resume. Then open `logs/review.html`: it
+lists every answer, where it came from, and what still needs you. Jobs it can't handle go to the "Exceptions" tab of your
 tracker — that's your apply-by-hand list.
 
 ## When it says "required-fields-unresolved"
