@@ -234,6 +234,7 @@ no-double-apply guard, LLM-no-key fallback):
 
 `tests/test_form_flow.py` drives the real filling code against local test pages in Chromium,
 and is skipped if the browser isn't installed. Nothing in the tests touches a real job site.
+GitHub runs all of them on every pull request (`.github/workflows/tests.yml`).
 
 ## Contributing
 Contributions welcome — bug reports, new ATS fetchers, and form-mapping improvements
