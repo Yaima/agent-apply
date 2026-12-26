@@ -51,7 +51,8 @@ profile.yaml      who you are (gitignored); profile.example.yaml is the template
 ## Tracker schema (sheet must be named "Job Tracker")
 Columns by position: A `#`, B `Company`, C `Role`, D `Level`, E `Address`, F `City`,
 G `Mode`, H `Approx Mi`, I `Caltrain`, J `Salary`, **K `Application URL`**, L `Notes`,
-M `Status`, N `Applied?`, O `Date`, P `Follow-up`. The agent reads K, writes M–P.
+M `Status`, N `Applied?`, O `Date`, P `Follow-up`, Q `ATS`. The agent reads K, writes M–P.
+A `Posted` column (the posting's date) is added after these if the sheet has none.
 Rows with anything in `Applied?` are never re-attempted.
 
 ## Setup
@@ -88,6 +89,10 @@ If the tracker file doesn't exist yet, it is created with the correct schema —
 doubles as the from-zero bootstrap. For each company it resolves the right source
 automatically, pulls open roles, keeps the ones that fit you, dedupes against the tracker,
 and appends them as agent-ready rows.
+
+Only postings from the last 30 days are added, newest first. Change that with `search.max_age_days`
+in the profile or `--max-age-days` (0 = any age). Google and Apple don't give a date here, so their
+postings are kept and `Posted` stays empty. Pay goes in `Salary` when the company publishes it.
 
 **Where roles come from, by company (resolved automatically from the name):**
 - **Greenhouse / Ashby / Lever** — public board APIs (figma, roblox, stripe, …).
@@ -144,7 +149,8 @@ Two no-browser helpers work on the same file, honoring `--rows`/`--company`:
 `--check` reports each row as `live`, `CLOSED` (with the reason, and marked in the tracker),
 `job-list` (the link leads to a list of jobs, not one posting: replace it), `http-…` or
 `unreachable:…` (couldn't be read, so nothing is marked), or `no-url`. A row marked closed
-earlier loses that mark when its posting turns out to be open.
+earlier loses that mark when its posting turns out to be open. Other runs skip rows marked closed,
+unless you name them with `--rows`.
 `--mark` takes `applied` | `closed` | `skip` | any free text. Recaptcha-v3 (Ashby) rows are
 labeled "apply by hand"; in `--assist --headed` they open on the **role page** (where "Apply
 now" lives) so you complete them in your own session — the agent fills, you submit.

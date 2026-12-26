@@ -8,20 +8,29 @@ Bot-gated sites (e.g. Salesforce) are reported as manual — add those by URL wi
 import argparse, asyncio, json, re
 import httpx, yaml
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from html import unescape
+from typing import NamedTuple
 from urllib.parse import quote, unquote, urlparse
 from openpyxl import load_workbook
-from agent.tracker import backup
+from agent.tracker import backup, column
 from agent import greenhouse
 from agent.ats import RECAPTCHA_V3
 
 ALIAS = {"sony":"sonyinteractiveentertainmentglobal","playstation":"sonyinteractiveentertainmentglobal","glean":"gleanwork"}
 
+class Job(NamedTuple):
+    title: str
+    location: str
+    url: str
+    pay: str = ""
+    posted: str = ""       # YYYY-MM-DD, or "" when the site doesn't say
+
 # Company-owned career sites with no public board API. Some serve real HTML we can read
 # with httpx (Apple); others do ALL search/filter/pagination client-side via a bot-guarded
 # XHR and render the same unfiltered list to any non-interactive request — those can't be
 # discovered without forging anti-bot tokens, which this tool refuses to do (see JS_GATED).
-# Each fetcher returns (ats_label, [(title, location, url, salary), ...]) — the same tuple
+# Each fetcher returns (ats_label, [Job, ...]) — the same
 # shape probe() returns, so dedup/filter/append downstream is unchanged.
 APPLE_BASE = "https://jobs.apple.com"
 APPLE_LOC = {"united states":"united-states-USA","usa":"united-states-USA","us":"united-states-USA"}
@@ -69,7 +78,7 @@ async def fetch_apple(client, query, location, max_pages):
             href, _jid, title = m.groups()
             tail = html[m.end():m.end() + 1400]
             loc = (re.search(r'search-store-name-container[^"]*"[^>]*>([^<]+)<', tail) or [None, ""])[1].strip()
-            jobs.append((title.strip(), loc, APPLE_BASE + href, ""))
+            jobs.append(Job(title.strip(), loc, APPLE_BASE + href))
     return "apple", jobs
 
 async def fetch_google(client, query, location, max_pages):
@@ -94,7 +103,7 @@ async def fetch_google(client, query, location, max_pages):
             full = slug_by_id.get(im.group(1))
             if not full: continue
             loc = re.sub(r"^[;\s]+", "", (re.search(r'class="r0wTof[^"]*">([^<]+)<', card) or [None, ""])[1]).strip()
-            jobs.append((tm.group(1).strip(), loc, f"{GOOGLE_BASE}{full}", ""))
+            jobs.append(Job(tm.group(1).strip(), loc, f"{GOOGLE_BASE}{full}"))
     return "google", jobs
 
 async def fetch_workday(client, host, site, tenant, query, location, max_pages):
@@ -110,8 +119,8 @@ async def fetch_workday(client, host, site, tenant, query, location, max_pages):
         posts = data.get("jobPostings") or []
         if not posts: break
         for j in posts:
-            jobs.append((j.get("title", "").strip(), (j.get("locationsText") or "").strip(),
-                         f"https://{host}/{site}{j.get('externalPath','')}", ""))
+            jobs.append(Job(j.get("title", "").strip(), (j.get("locationsText") or "").strip(),
+                            f"https://{host}/{site}{j.get('externalPath','')}", posted=_days_ago(j.get("postedOn"))))
         if total is not None and (page + 1) * 20 >= total: break
     return "workday", jobs
 
@@ -132,6 +141,38 @@ async def resolve_workday(client, tenant):
                 return host, site
     return None
 
+def _days_ago(text):
+    """The date behind Workday's "Posted Today", "Posted 3 Days Ago" or "Posted 30+ Days Ago"."""
+    text = str(text or "").lower()
+    m = re.search(r"(\d+)(\+?) days? ago", text)
+    days = 0 if "today" in text else 1 if "yesterday" in text else int(m.group(1)) + bool(m.group(2)) if m else None
+    return "" if days is None else (date.today() - timedelta(days=days)).isoformat()
+
+_MONEY = r"(?:US|CA|C)?[$£€]\s?\d{2,3}(?:,\d{3}|k)(?:\.\d\d)?"
+_PAY_RX = re.compile(rf"{_MONEY}(?: USD| CAD)? ?(?:-|–|—|to) ?{_MONEY}", re.I)
+
+def _greenhouse_pay(j):
+    """Pay ranges the company filled in, else the ones written in the posting."""
+    sign, out = {"USD": "$", "GBP": "£", "EUR": "€", "CAD": "CA$"}, []
+    for p in j.get("pay_input_ranges") or []:
+        unit, title = sign.get(p["currency_type"], p["currency_type"] + " "), (p.get("title") or "").lower()
+        ends = dict.fromkeys(f"{unit}{cents / 100:,.0f}" for cents in (p["min_cents"], p["max_cents"]) if cents)
+        out.append(" – ".join(ends) + (" an hour" if "hour" in title else " on target" if "target" in title else ""))
+    if not out:                           # the posting text is escaped HTML
+        text = unescape(re.sub(r"<[^>]+>", " ", unescape(j.get("content") or "")))
+        out = _PAY_RX.findall(" ".join(text.split()))
+    out = list(dict.fromkeys(filter(None, out)))
+    return "; ".join(out[:3]) + ("; …" if len(out) > 3 else "")
+
+def _lever_pay(j):
+    p = j.get("salaryRange") or {}
+    if not p.get("min") or not p.get("max"): return ""
+    return f"{p.get('currency', '')} {p['min']:,} – {p['max']:,}".strip() + (" an hour" if "hour" in str(p.get("interval")) else "")
+
+def fresh(job, max_age_days):
+    """Posted within the limit. A posting without a date is kept, since its age is unknown."""
+    return not max_age_days or not job.posted or job.posted >= (date.today() - timedelta(days=max_age_days)).isoformat()
+
 def board_from_url(url):
     """(ats, board token) from a Greenhouse, Lever or Ashby board or posting URL, else (None, None).
     The token is kept exactly as written: "acme-corp" and "acmecorp" are different boards."""
@@ -145,20 +186,24 @@ def board_from_url(url):
     return None, None
 
 async def fetch_board(client, ats, token):
-    """All open roles on one public board: [(title, location, url, salary), ...]. Empty if none."""
+    """All open roles on one public board: a list of Jobs. Empty if none."""
     tok = quote(token, safe="")
     if ats == "greenhouse":
-        r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{tok}/jobs", timeout=12)
+        r = await client.get(f"https://boards-api.greenhouse.io/v1/boards/{tok}/jobs?content=true&pay_transparency=true", timeout=45)
         if r.status_code != 200: return []
-        return [(j["title"], (j.get("location") or {}).get("name", ""), j["absolute_url"], "") for j in r.json().get("jobs") or []]
+        return [Job(j["title"], (j.get("location") or {}).get("name", ""), j["absolute_url"], _greenhouse_pay(j), (j.get("first_published") or "")[:10])
+                for j in r.json().get("jobs") or []]
     if ats == "ashby":
         r = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{tok}?includeCompensation=true", timeout=12)
         if r.status_code != 200: return []
-        return [(j["title"], j.get("location", ""), j.get("jobUrl") or j.get("applyUrl", ""),
-                 (j.get("compensation") or {}).get("compensationTierSummary") or "") for j in r.json().get("jobs") or []]
+        return [Job(j["title"], j.get("location", ""), j.get("jobUrl") or j.get("applyUrl", ""),
+                    (j.get("compensation") or {}).get("compensationTierSummary") or "", (j.get("publishedAt") or "")[:10])
+                for j in r.json().get("jobs") or [] if j.get("isListed", True)]
     r = await client.get(f"https://api.lever.co/v0/postings/{tok}?mode=json", timeout=12)
     if r.status_code != 200: return []
-    return [(j["text"], (j.get("categories") or {}).get("location", ""), j.get("hostedUrl", ""), "") for j in r.json() or []]
+    return [Job(j["text"], (j.get("categories") or {}).get("location", ""), j.get("hostedUrl", ""), _lever_pay(j),
+                datetime.fromtimestamp(j["createdAt"] / 1000, timezone.utc).date().isoformat() if j.get("createdAt") else "")
+            for j in r.json() or []]
 
 async def fetch_from_url(client, careers_url, query, location, max_pages):
     """Reliable universal path: detect the ATS from a pasted careers URL and pull all roles."""
@@ -210,6 +255,7 @@ async def main():
                     help="how to match roles: 'llm' ranks by résumé+profile (needs ANTHROPIC_API_KEY), 'keyword' uses profile.search regex, 'auto' picks llm when a key is present")
     ap.add_argument("--near", default=None, help='commute area to keep roles within, e.g. "Seattle area" or "<city> <zip>" (LLM match; Remote always kept)')
     ap.add_argument("--relocate", action="store_true", help="with --near: also keep strong out-of-area roles as relocation options")
+    ap.add_argument("--max-age-days", type=int, default=None, help="skip postings older than this; 0 = any age (default: profile.search.max_age_days, else 30)")
     ap.add_argument("--profile", default="profile.yaml")
     args = ap.parse_args()
     from agent import llm
@@ -224,6 +270,7 @@ async def main():
     srch = prof.get("search", {}) or {}
     if args.near is None:
         args.near = srch.get("near")        # default commute area from profile.search.near
+    max_age = args.max_age_days if args.max_age_days is not None else srch.get("max_age_days", 30)
     def rx_from(words):
         return re.compile("|".join(re.escape(w).replace(r"\ ", r"\s+") for w in words), re.I) if words else None
     if srch.get("title_match"):           # advanced: raw regex wins
@@ -247,10 +294,11 @@ async def main():
         wb = Workbook(); sh = wb.active; sh.title = "Job Tracker"
         sh.append(["#","Company","Role","Level","Address / Location","City/Area","Mode","Approx Mi",
                    "Caltrain<1mi","Salary","Application URL","Notes","Status","Applied?","Date",
-                   "Follow-up","ATS"])
-        for c in range(1, 18): sh.cell(1, c).font = Font(bold=True)
+                   "Follow-up","ATS","Posted"])
+        for c in range(1, 19): sh.cell(1, c).font = Font(bold=True)
         for col, w in {"B":18,"C":46,"F":22,"J":22,"K":60,"L":26,"M":22}.items():
             sh.column_dimensions[col].width = w
+    posted_col = column(sh, "Posted")
     seen_urls, seen_ids = set(), set()       # full URLs + (company, job-id) — id scoped to company
     def is_dup(company, url):
         return url in seen_urls or (jobid(url) and (str(company).strip().lower(), jobid(url)) in seen_ids)
@@ -301,7 +349,7 @@ async def main():
     def keep_decisions(jobs):
         """Return list of (keep, reason) aligned to jobs — LLM ranking (role + location) or keyword regex."""
         if use_llm:
-            return llm.rank_roles([(t, loc) for t, loc, _, _ in jobs], brief, args.near or "", args.relocate)
+            return llm.rank_roles([(j.title, j.location) for j in jobs], brief, args.near or "", args.relocate)
         out = []
         for title, *_ in jobs:
             ok = bool(inc.search(title)) and not exc.search(title) and (not lvl or lvl.search(title))
@@ -311,9 +359,11 @@ async def main():
     def append_jobs(name, ats, jobs):
         nonlocal added
         new = 0
-        for (title, loc, url, sal), (keep, reason) in zip(jobs, keep_decisions(jobs)):
-            if not keep: continue
-            if is_dup(name, url): continue
+        found = len(jobs)
+        jobs = [j for j in jobs if not is_dup(name, j.url)]
+        recent = sorted((j for j in jobs if fresh(j, max_age)), key=lambda j: j.posted, reverse=True)
+        for (title, loc, url, sal, posted), (keep, reason) in zip(recent, keep_decisions(recent)):
+            if not keep or is_dup(name, url): continue
             remember(name, url)
             r = sh.max_row + 1
             sh.cell(r,1).value = r - 1; sh.cell(r,2).value = name.title()
@@ -323,8 +373,10 @@ async def main():
                                    + (f" — {reason}" if reason else ""))
             sh.cell(r,17).value = (f"{ats.title()} (reCAPTCHA v3 — apply by hand)" if ats in RECAPTCHA_V3
                                    else f"{ats.title()} ({'site' if ats in CUSTOM else 'auto'})")
+            sh.cell(r,posted_col).value = posted
             new += 1; added += 1
-        print(f"{name}: {len(jobs)} open roles on {ats}, {new} new matching rows appended")
+        print(f"{name}: {found} open roles on {ats}, {new} new matching rows appended"
+              + (f" ({len(jobs) - len(recent)} posted more than {max_age} days ago skipped)" if len(jobs) > len(recent) else ""))
 
     async with httpx.AsyncClient(headers={"User-Agent": "Mozilla/5.0"}) as client:
         if args.careers_url:

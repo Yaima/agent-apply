@@ -1,7 +1,8 @@
 """Dedup id extraction — uses the LAST long number so board/segment ids don't collapse roles."""
 import unittest
 import httpx
-from discover import board_from_url, fetch_from_url, jobid, _wd_sites
+from datetime import date, timedelta
+from discover import Job, board_from_url, fetch_from_url, fresh, jobid, _days_ago, _greenhouse_pay, _wd_sites
 
 
 class TestJobId(unittest.TestCase):
@@ -49,16 +50,37 @@ class TestFetchFromUrl(unittest.IsolatedAsyncioTestCase):
 
         def serve(request):
             asked.append(str(request.url))
-            return httpx.Response(200, json=[{"text": "Designer", "hostedUrl": "https://jobs.lever.co/acme-corp/1"}])
+            return httpx.Response(200, json=[{"text": "Designer", "hostedUrl": "https://jobs.lever.co/acme-corp/1",
+                                             "createdAt": 1767225600000, "salaryRange": {"currency": "USD", "interval": "per-year-salary", "min": 100000, "max": 120000}}])
         async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
             ats, jobs = await fetch_from_url(client, "https://jobs.lever.co/acme-corp", "", "", 1)
-        self.assertEqual((ats, jobs), ("lever", [("Designer", "", "https://jobs.lever.co/acme-corp/1", "")]))
+        self.assertEqual((ats, jobs), ("lever", [Job("Designer", "", "https://jobs.lever.co/acme-corp/1", "USD 100,000 – 120,000", "2026-01-01")]))
         self.assertEqual(asked, ["https://api.lever.co/v0/postings/acme-corp?mode=json"])
 
     async def test_unreachable_board_is_reported_as_no_roles(self):
         def fail(request): raise httpx.ConnectError("offline")
         async with httpx.AsyncClient(transport=httpx.MockTransport(fail)) as client:
             self.assertEqual(await fetch_from_url(client, "https://job-boards.greenhouse.io/figma", "", "", 1), (None, []))
+
+
+class TestAgeAndPay(unittest.TestCase):
+    def test_age_limit_keeps_postings_without_a_date(self):
+        def job(days): return Job("D", "", "u", posted=(date.today() - timedelta(days=days)).isoformat())
+        self.assertEqual([fresh(j, 30) for j in (job(30), job(31), Job("D", "", "u"))], [True, False, True])
+        self.assertTrue(fresh(job(400), 0))
+
+    def test_workday_dates(self):
+        ago = lambda n: (date.today() - timedelta(days=n)).isoformat()
+        self.assertEqual([_days_ago(t) for t in ("Posted Today", "Posted Yesterday", "Posted 3 Days Ago", "Posted 30+ Days Ago", None)],
+                         [ago(0), ago(1), ago(3), ago(31), ""])
+
+    def test_greenhouse_pay(self):
+        def pay(title, low, high): return {"title": title, "min_cents": low, "max_cents": high, "currency_type": "USD"}
+        for job, want in (({"pay_input_ranges": [pay("Annual Salary Range", 17000000, 20000000)]}, "$170,000 – $200,000"),
+                          ({"pay_input_ranges": [pay("Hourly Pay Range", 6200, 6200)]}, "$62 an hour"),
+                          ({"pay_input_ranges": [], "content": "&lt;p&gt;Pay: $115,000&amp;nbsp;- $165,000 a year&lt;/p&gt;"}, "$115,000 - $165,000"),
+                          ({"content": "We raised $50 million"}, "")):
+            self.assertEqual(_greenhouse_pay(job), want)
 
 
 if __name__ == "__main__":

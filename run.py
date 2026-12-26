@@ -122,6 +122,11 @@ async def main():
     if args.company:
         wants = [c.strip().lower() for c in args.company.split(",")]
         rows = [r for r in rows if any(w in str(r[1]).lower() for w in wants)]
+    if not (args.rows or args.check or args.mark):
+        closed = [r for r in rows if tr.is_closed(r[0])]
+        if closed:
+            print(f"Skipping {len(closed)} row(s) already marked closed (--check looks at them again).")
+            rows = [r for r in rows if r not in closed]
     limit = args.limit or profile["policy"]["max_per_run"]
     opened, reviewed = 0, []
     ua = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"}
